@@ -1,5 +1,5 @@
 -- @description Contour
--- @version 1.3.1
+-- @version 1.3.2
 -- @author Danilo Trebjesanin
 -- @link https://github.com/dtrebjesanin/reaper-contour
 -- @about
@@ -28,13 +28,15 @@
 --
 --   Licensed under the GNU GPL v3 (or later). See the LICENSE file in the repository.
 -- @changelog
---   v1.3.1
---   Panel: Scope is a dropdown in Generate, Reduce and Transform (Transform had radio buttons).
---   Its first option names the lane's range: Time selection, or Razor area / Razor areas when the
---   lane has razor areas. MIDI CC always says Time selection.
---   Hints: MIDI CC no longer asks for a razor area, and a track envelope no longer suggests Entire
---   item (Reduce suggests Selected points instead). Generate's hint on a track envelope no longer
---   goes missing when Entire item was left selected on another target.
+--   v1.3.2
+--   Fix: Contour failed to open when its window was docked (1.3.0 and 1.3.1; the error was "ImGui_End:
+--   expected a valid ImGui_Context*"). The new panel layout ended its body region twice when a short
+--   docker, or the dock transition, clipped it. Reported on the forum, reproduced by docking to the bottom.
+--   Fix: a live Generate drag could repeat its last write once per frame while the body was clipped.
+--   Fix: the draw pad no longer asks for a zero-width button in a very narrow docker.
+--   Fix: a failure inside the Generate or Reduce button can no longer leave the panel's disabled block open.
+--   When a ReaImGui error does stop Contour, the console now shows the real error with the REAPER and
+--   ReaImGui versions, instead of a follow-up error.
 -- @provides
 --   [main] contour_transform.lua
 --   [nomain] core/arrangecoords.lua
