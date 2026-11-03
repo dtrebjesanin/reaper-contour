@@ -468,9 +468,15 @@ function M.draw(ctx, state, detected)
     if gesture.open and not anyActive then endGesture(true) end
   else
     if reaper.ImGui_BeginDisabled then
+      -- EndDisabled must follow every BeginDisabled: a throw in M.run would skip it, and Dear ImGui's error
+      -- recovery at End then kills the context ("Missing EndDisabled()"). So the click runs in a pcall, the
+      -- block closes, and the error is re-raised (contour.lua reports it). Same pattern as transform_panel.
       reaper.ImGui_BeginDisabled(ctx, not ready)
-      if theme.accentButton(ctx, "Reduce##red_run") then M.run(state, detected, g) end
+      local okB, errB = pcall(function()
+        if theme.accentButton(ctx, "Reduce##red_run") then M.run(state, detected, g) end
+      end)
       reaper.ImGui_EndDisabled(ctx)
+      if not okB then error(errB, 0) end
     elseif ready then
       if theme.accentButton(ctx, "Reduce##red_run") then M.run(state, detected, g) end
     end

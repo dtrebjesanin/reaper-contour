@@ -1074,6 +1074,10 @@ function M.drawBody(ctx, state, detected)
     -- the pad (height is user-stretchable via the grabber below; persisted). The ghost overlay shows
     -- what the drawn cycle becomes after the per-cycle modifiers (Swing/Steps/Smooth/Phase).
     local padW = reaper.ImGui_GetContentRegionAvail and select(1, reaper.ImGui_GetContentRegionAvail(ctx)) or 360
+    -- Never 0: Dear ImGui asserts on a zero-size InvisibleButton (fatal for the context), and the content
+    -- region IS 0 in a docker exactly as wide as the padding plus the scrollbar. The pad guards itself too;
+    -- the resize grabber below takes the same width.
+    padW = math.max(padW, 1)
     local padChanged = drawpad.draw(ctx, c.store[c.idx].points,
       { width = padW, height = c.padH or 200, id = "##cust_pad", gridX = c.gridX, gridY = c.gridY, snap = c.snap,
         overlay = (c.ghost ~= false) and customOverlayPoints(g) or nil })
@@ -1164,9 +1168,15 @@ function M.drawFooter(ctx, state, detected)
   if not g.live then
     reaper.ImGui_SameLine(ctx)
     if reaper.ImGui_BeginDisabled then
+      -- EndDisabled must follow every BeginDisabled: a throw in M.run would skip it, and Dear ImGui's error
+      -- recovery at End then kills the context ("Missing EndDisabled()"). So the click runs in a pcall, the
+      -- block closes, and the error is re-raised (contour.lua reports it). Same pattern as transform_panel.
       reaper.ImGui_BeginDisabled(ctx, not ready)
-      if theme.accentButton(ctx, "Generate##gen_run") then M.run(state, detected, g) end
+      local okB, errB = pcall(function()
+        if theme.accentButton(ctx, "Generate##gen_run") then M.run(state, detected, g) end
+      end)
       reaper.ImGui_EndDisabled(ctx)
+      if not okB then error(errB, 0) end
     elseif ready then
       if theme.accentButton(ctx, "Generate##gen_run") then M.run(state, detected, g) end
     end
@@ -1317,6 +1327,11 @@ function M.drawFooter(ctx, state, detected)
   if g.status ~= "" then
     reaper.ImGui_TextColored(ctx, g.statusErr and theme.C.err or theme.C.ok, g.status)
   end
+  -- The edit flag lives for ONE frame: drawBody sets it afresh and the orchestration above consumed it. Clear
+  -- it here too, because the shell skips drawBody while the body child is clipped (docked in a short docker):
+  -- a stale flag would otherwise repeat the last live write, with a new undo block per frame, until the
+  -- child shows again.
+  editedThisFrame = false
 end
 
 -- The whole panel in one call: body, then footer. The shell draws the two separately (body inside its

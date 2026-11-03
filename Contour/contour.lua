@@ -103,6 +103,24 @@ local state = {
 
 local lastDrawErr  -- throttles the panel-error console message to once per distinct message
 
+-- A Dear ImGui error inside a call (an assertion) invalidates the ReaImGui context, and every later call on it
+-- then fails with "expected a valid ImGui_Context*". That secondary error used to be the only one shown
+-- (ImGui_End raised it, 1.3.1 forum report), so the real cause never reached the user. The loop checks the
+-- context after a failed draw: when it is gone, it prints the real error with the versions a report needs and
+-- stops. Without ValidatePtr (an older ReaImGui) the context counts as valid, as before.
+local function ctxValid()
+  if not reaper.ImGui_ValidatePtr then return true end
+  return reaper.ImGui_ValidatePtr(ctx, "ImGui_Context*") and true or false
+end
+
+local function stopWithError(err)
+  local okV, _, _, reaimguiV = pcall(reaper.ImGui_GetVersion)
+  reaper.ShowConsoleMsg(("Contour stopped after a ReaImGui error:\n%s\n(REAPER %s, ReaImGui %s, %s)\n"
+    .. "Please post this message in the Contour forum thread.\n"):format(tostring(err),
+    tostring(reaper.GetAppVersion()), okV and tostring(reaimguiV) or "?", tostring(reaper.GetOS())))
+  cleanupAll()
+end
+
 -- Smooth in-panel scrolling. ImGui's wheel scroll snaps in discrete steps, which reads as choppy; instead
 -- we keep a target scroll position and EASE the real scroll toward it each frame, so the wheel glides.
 -- What scrolls is the shell's ##contour_body CHILD window (the header and Generate's footer stay put), so
@@ -203,6 +221,7 @@ local function loop()
     -- child/table unconditionally and then re-raises (see shell.draw / generate.drawBody). A caught throw
     -- therefore leaves the ImGui stack balanced here, and is reported below.
     local okDraw, drawErr = pcall(shell.draw, ctx, state, detected, shellOpts)
+    if not okDraw and not ctxValid() then stopWithError(drawErr); return end   -- no End/pop on a dead context
     theme.popFont(ctx)
     reaper.ImGui_End(ctx)
     if not okDraw and drawErr ~= lastDrawErr then

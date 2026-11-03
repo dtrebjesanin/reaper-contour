@@ -282,23 +282,29 @@ function M.draw(ctx, state, detected, opts)
   end
   -- Arg 5 is `border` (bool) in ReaImGui 0.8 but `child_flags` (int) from 0.9 — nil is valid for both;
   -- arg 6 (window flags) means the same in both.
-  reaper.ImGui_BeginChild(ctx, "##contour_body", 0, -footerH, nil, childFlags)
+  local bodyOpen = reaper.ImGui_BeginChild(ctx, "##contour_body", 0, -footerH, nil, childFlags)
   if pushedBg > 0 then reaper.ImGui_PopStyleColor(ctx, pushedBg) end
-  -- EndChild is required after EVERY BeginChild, whatever it returned, and contour.lua's pcall around this
-  -- function would swallow a throw and leave the child open. So the body runs in its own pcall, EndChild
-  -- always follows, and the error is re-raised afterwards (contour.lua still reports it).
-  local ok, err = pcall(function()
-    if opts.scroll then opts.scroll() end
-    if state.op == "generate" then
-      generate.drawBody(ctx, state, detected)
-    elseif state.op == "reduce" then
-      reduce.draw(ctx, state, detected)
-    else
-      transform_panel.draw(ctx, state, detected)
-    end
-  end)
-  reaper.ImGui_EndChild(ctx)
-  if not ok then error(err, 0) end
+  -- ReaImGui ends the child ITSELF when BeginChild returns false (fully clipped: a short docker, or the
+  -- zero-size viewport of a dock transition), exactly as it does for Begin. EndChild must then NOT be called:
+  -- it would end the OUTER window instead (a docked window carries the ChildWindow flag, so the call passes),
+  -- and Dear ImGui's error recovery reported the font contour.lua pushed after Begin as "Missing PopFont()"
+  -- (docking Contour to the bottom, 1.3.1). The body and the scroll are skipped too: after the auto-End they
+  -- would draw into the outer window. When the child IS open, the body runs in its own pcall so a throw
+  -- cannot skip EndChild (contour.lua's pcall would otherwise leave the child open), then re-raises.
+  if bodyOpen then
+    local ok, err = pcall(function()
+      if opts.scroll then opts.scroll() end
+      if state.op == "generate" then
+        generate.drawBody(ctx, state, detected)
+      elseif state.op == "reduce" then
+        reduce.draw(ctx, state, detected)
+      else
+        transform_panel.draw(ctx, state, detected)
+      end
+    end)
+    reaper.ImGui_EndChild(ctx)
+    if not ok then error(err, 0) end
+  end
 
   -- Pinned footer, in the outer window. Measure it every frame (cursor Y before/after, which includes the
   -- trailing item spacing) so the child above always leaves exactly the right amount of room.

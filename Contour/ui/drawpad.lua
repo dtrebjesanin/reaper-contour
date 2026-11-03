@@ -91,8 +91,11 @@ function M.draw(ctx, points, opts)
       and reaper.ImGui_GetCursorScreenPos and reaper.ImGui_GetMousePos) then
     reaper.ImGui_Text(ctx, "(draw pad needs a newer ReaImGui)"); return false
   end
-  local w = opts.width or 360
-  local hgt = opts.height or 140
+  -- Never 0 on either axis: Dear ImGui asserts on a zero-size InvisibleButton, and an assert kills the
+  -- ReaImGui context. The caller's width is the content region, which IS 0 in a docker exactly as wide as
+  -- the window padding plus the scrollbar (a negative width would also break the pad's own x math).
+  local w = max(opts.width or 360, 1)
+  local hgt = max(opts.height or 140, 1)
   local gridX = max(1, floor(opts.gridX or 4))   -- vertical divisions (time)
   local gridY = max(1, floor(opts.gridY or 2))   -- horizontal divisions (value)
   local snap = opts.snap and true or false       -- snap added/dragged points to grid intersections

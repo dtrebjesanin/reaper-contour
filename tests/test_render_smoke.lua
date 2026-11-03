@@ -1933,4 +1933,190 @@ h.test("hints and messages follow the target: MIDI CC asks for a time selection 
   h.eq(msg, "Select some points, or make a time selection, then launch Transform")
 end)
 
+-- ---- contour.lua: a ReaImGui error that invalidates the context ---------------------------------------------
+-- Forum report on 1.3.1 (2026-11-03): "207: ImGui_End: expected a valid ImGui_Context*". A Dear ImGui error
+-- inside the frame invalidates the context; the pcall around shell.draw caught the real error, popFont swallowed
+-- the next one, and ImGui_End (contour.lua:207) raised only the secondary error, so the real cause was never
+-- shown. Run contour.lua's loop once with a shell.draw that fails like that.
+local function runContourFrame(drawFn, overrides)
+  stub.reset()
+  local loops, ends = {}, 0
+  local realDraw = shell.draw
+  shell.draw = drawFn
+  local o = {
+    defer = function(fn) loops[#loops + 1] = fn end,
+    atexit = function() end,
+    ImGui_CreateContext = function() return "CTX" end,
+    ImGui_End = function() ends = ends + 1 end,
+    GetAppVersion = function() return "7.50/win64" end,
+    GetOS = function() return "Win64" end,
+    ImGui_GetVersion = function() return "1.92.1", 19210, "0.10.0.5" end,
+  }
+  for k, v in pairs(overrides) do o[k] = v end
+  local ok, err = pcall(with, o, function()
+    assert(loadfile("Contour/contour.lua"))()
+    h.eq(#loops, 1, "contour.lua schedules its loop")
+    loops[1]()
+  end)
+  shell.draw = realDraw
+  if not ok then error(err, 0) end
+  return #loops, ends, table.concat(stub.rec.msgs, "")
+end
+
+h.test("contour.lua: an error that invalidates the context shows the real message and stops the panel", function()
+  local valid = true
+  local loops, ends, log = runContourFrame(
+    function() valid = false; error("ImGui_InvisibleButton: Cannot use zero-size for InvisibleButton()", 0) end,
+    { ImGui_ValidatePtr = function(_p, t) return valid and t == "ImGui_Context*" end })
+  h.eq(ends, 0, "no ImGui_End on an invalid context")
+  h.eq(loops, 1, "the loop is not scheduled again")
+  h.truthy(log:find("ImGui_InvisibleButton: Cannot use zero-size for InvisibleButton()", 1, true), "the real error: " .. log)
+  h.truthy(log:find("ReaImGui 0.10.0.5", 1, true) and log:find("7.50/win64", 1, true), "the versions a report needs: " .. log)
+end)
+
+-- ---- shell: a clipped body child (docked in a short docker) ------------------------------------------------
+-- Danilo's REAPER, 2026-11-03, docking Contour to the bottom: "shell.lua:300: ImGui_EndChild: Missing PopFont()".
+-- ReaImGui ends a child ITSELF when BeginChild returns false (api/window.cpp: `if(!rv) ImGui::EndChild();`),
+-- like it does for Begin. The shell called EndChild regardless, so on a fully clipped child (a short docker,
+-- or the zero-size viewport of a dock transition) that extra EndChild ended the OUTER window: docked windows
+-- carry the ChildWindow flag, so the call passed, and Dear ImGui's error recovery then found the font
+-- contour.lua pushed after Begin. The body and the smooth scroll must not run either: after the auto-End they
+-- would draw into the outer window.
+h.test("shell: a BeginChild that returns false gets no EndChild, no body and no scroll; the footer still draws", function()
+  stub.reset()
+  local st = newState()
+  generate.draw(CTX, st, detEnv())   -- initialise state.gen
+  local bodyDrawn, reduceDrawn, scrolled, footerDrawn = 0, 0, 0, 0
+  local realBody, realReduce, realFooter = generate.drawBody, reduce.draw, generate.drawFooter
+  generate.drawBody = function() bodyDrawn = bodyDrawn + 1 end
+  reduce.draw = function() reduceDrawn = reduceDrawn + 1 end
+  generate.drawFooter = function(...) footerDrawn = footerDrawn + 1; return realFooter(...) end
+  local ok, err = pcall(with, {
+    ImGui_BeginChild = function() stub.rec.childBegin = stub.rec.childBegin + 1; return false end,
+  }, function()
+    stub.reset()
+    shell.draw(CTX, st, detEnv(), { scroll = function() scrolled = scrolled + 1 end })
+    h.eq(stub.rec.childBegin, 1, "one BeginChild")
+    h.eq(stub.rec.childEnd, 0, "no EndChild after a BeginChild that returned false (ReaImGui ended it)")
+    h.eq(bodyDrawn, 0, "the Generate body is not drawn into the outer window")
+    h.eq(scrolled, 0, "the smooth scroll does not touch the outer window")
+    h.eq(footerDrawn, 1, "the pinned footer (outer window) still draws")
+    st.op = "reduce"
+    stub.reset()
+    shell.draw(CTX, st, detEnv(), {})
+    h.eq(stub.rec.childEnd, 0, "Reduce: no EndChild either")
+    h.eq(reduceDrawn, 0, "Reduce: body skipped")
+  end)
+  generate.drawBody, reduce.draw, generate.drawFooter = realBody, realReduce, realFooter
+  if not ok then error(err, 0) end
+  -- and the normal case is unchanged: BeginChild true -> one EndChild, body drawn
+  stub.reset()
+  st.op = "generate"
+  generate.drawBody = function() bodyDrawn = bodyDrawn + 1 end
+  shell.draw(CTX, st, detEnv(), {})
+  generate.drawBody = realBody
+  h.eq(stub.rec.childBegin, 1); h.eq(stub.rec.childEnd, 1, "BeginChild true: EndChild follows")
+  h.eq(bodyDrawn, 1, "BeginChild true: the body draws")
+end)
+
+-- The shell skips drawBody while the child is clipped, and drawBody is where Generate's per-frame edit flag
+-- was reset. A stale flag from the last visible frame would repeat that frame's live write on every clipped
+-- frame, with a new undo block each time (the gesture closes when nothing is held).
+h.test("shell: a clipped body child does not repeat the last live write (the edit flag is per frame)", function()
+  local st = sineState(true)              -- Sine, Live on; a track envelope with a time selection is ready
+  local det = detEnv()
+  local ok, err = pcall(function()
+    liveFrame(st, det)                     -- frame A: a Baseline edit opens the gesture and writes
+    local ins = #stub.rec.ins
+    h.eq(stub.rec.undoBlocks, 1, "frame A opened one undo block")
+    h.truthy(ins > 0, "frame A wrote points")
+    -- frames B and C: the child is clipped (docked in a short docker), nothing is held, nothing is edited
+    with({ ImGui_BeginChild = function() stub.rec.childBegin = stub.rec.childBegin + 1; return false end },
+      function()
+        shell.draw(CTX, st, det, {})
+        shell.draw(CTX, st, det, {})
+      end)
+    h.eq(#stub.rec.ins, ins, "no write without an edit")
+    h.eq(stub.rec.undoBlocks, 1, "no new undo block per clipped frame")
+  end)
+  generate.cleanup()
+  if not ok then error(err, 0) end
+end)
+
+-- ---- audit after the docking bug (2026-11-03): the same classes elsewhere ------------------------------------
+-- Dear ImGui asserts on a zero-size InvisibleButton, and an assert kills the ReaImGui context. The draw pad and
+-- its resize grabber take their width straight from the content region, which IS 0 in a docker exactly as wide
+-- as the window padding plus the scrollbar.
+h.test("no zero-size InvisibleButton at any content width (draw pad + resize grabber)", function()
+  local seen = {}
+  local spy = function(_c, id, w, hgt) seen[#seen + 1] = { id = id, w = w, h = hgt }; return false end
+  -- the pad on its own
+  with({ ImGui_InvisibleButton = spy }, function()
+    drawpad.draw(CTX, { { x = 0, y = -1, shape = 1, tension = 0 }, { x = 1, y = 1, shape = 1, tension = 0 } },
+      { width = 0, height = 100, id = "##t" })
+  end)
+  h.eq(#seen, 1, "the pad drew its button")
+  h.truthy(seen[1].w >= 1, "pad width 0 becomes at least 1, got " .. tostring(seen[1].w))
+  -- the Generate body with the Custom shape, across content widths
+  for _, availW in ipairs({ 0, -5, 1, 40, 360 }) do
+    stub.reset()
+    local st = newState()
+    generate.draw(CTX, st, detEnv())
+    local g = st.gen; seedCustom(g); g.shapeIdx = 12   -- Custom
+    seen = {}
+    with({
+      ImGui_InvisibleButton = spy,
+      ImGui_GetContentRegionAvail = function() return availW, 240 end,
+    }, function() generate.drawBody(CTX, st, detEnv()) end)
+    h.truthy(#seen >= 2, "availW " .. availW .. ": pad + grabber drawn (" .. #seen .. ")")
+    for _, b in ipairs(seen) do
+      h.truthy(b.w ~= 0 and b.h ~= 0, ("availW %s: %s has size %s x %s"):format(availW, tostring(b.id), tostring(b.w), tostring(b.h)))
+      h.truthy(b.w >= 1 and b.h >= 1, ("availW %s: %s has size %s x %s"):format(availW, tostring(b.id), tostring(b.w), tostring(b.h)))
+    end
+  end
+end)
+
+-- EndDisabled must follow every BeginDisabled: a throw in run() would skip it, and Dear ImGui's error recovery
+-- at End then kills the context ("Missing EndDisabled()"). Transform's panel has had this guard since the
+-- razor work; the Generate and Reduce footers get the same one.
+h.test("a throw inside a disabled Generate / Reduce button block still closes BeginDisabled, then re-raises", function()
+  -- Generate: Live off draws the Generate button inside BeginDisabled
+  local st = sineState(false)
+  local realRun = generate.run
+  generate.run = function() error("gen boom", 0) end
+  local begins, ends, ok, err = 0, 0, nil, nil
+  with({
+    ImGui_Button = function() return true end,
+    ImGui_BeginDisabled = function() begins = begins + 1 end,
+    ImGui_EndDisabled = function() ends = ends + 1 end,
+  }, function() ok, err = pcall(generate.drawFooter, CTX, st, detEnv()) end)
+  generate.run = realRun
+  h.truthy(not ok and tostring(err):find("gen boom", 1, true), "Generate: the error is re-raised: " .. tostring(err))
+  h.eq(begins, 1, "Generate: one BeginDisabled"); h.eq(ends, 1, "Generate: EndDisabled ran although run threw")
+  -- Reduce: Live off draws the Reduce button inside BeginDisabled
+  stub.reset()
+  local rst = newState(); rst.op = "reduce"
+  reduce.draw(CTX, rst, detEnv())          -- initialise state.red
+  rst.red.live = false
+  local realRed = reduce.run
+  reduce.run = function() error("red boom", 0) end
+  begins, ends = 0, 0
+  with({
+    ImGui_Button = function() return true end,
+    ImGui_BeginDisabled = function() begins = begins + 1 end,
+    ImGui_EndDisabled = function() ends = ends + 1 end,
+  }, function() ok, err = pcall(reduce.draw, CTX, rst, detEnv()) end)
+  reduce.run = realRed
+  h.truthy(not ok and tostring(err):find("red boom", 1, true), "Reduce: the error is re-raised: " .. tostring(err))
+  h.eq(begins, 1, "Reduce: one BeginDisabled"); h.eq(ends, 1, "Reduce: EndDisabled ran although run threw")
+end)
+
+h.test("contour.lua: a plain error with a valid context still ends the window and keeps the panel alive", function()
+  local loops, ends, log = runContourFrame(function() error("boom", 0) end,
+    { ImGui_ValidatePtr = function() return true end })
+  h.eq(ends, 1, "ImGui_End runs")
+  h.eq(loops, 2, "the loop is scheduled again")
+  h.truthy(log:find("Contour draw error: boom", 1, true), "reported once: " .. log)
+end)
+
 h.run()
