@@ -695,14 +695,55 @@ h.test("Auto reads the real Reapertips theme", function()
   end)
 end)
 
-h.test("Auto falls back: nothing found -> Contour; accent == bg -> genlist_selbg", function()
+-- REAPER's Default 7.0 theme and the WT AntiTheme built on it, as their .ReaperTheme files hold them (natives,
+-- 0x00BBGGRR; col_main_bg carries the 0x80 flag byte). Default 7.0 pairs a DARK main background
+-- (col_main_bg2 #333333) with a LIGHT list and edit box (genlist_bg #DCDEDE, col_main_editbk #DEE0E0, genlist_fg
+-- #242B2B). The AntiTheme makes the edit box the background colour itself (col_main_editbk #333333).
+local DEFAULT7 = { col_main_bg2 = 3355443, col_main_bg = -2135838293, col_main_editbk = 14737630,
+                   genlist_bg = 14606044, genlist_fg = 2829092, col_main_text2 = 9211020, col_main_text = 2236958,
+                   col_toolbar_text_on = 10009626, genlist_selbg = 6840646 }
+local ANTITHEME = { col_main_bg2 = 3355443, col_main_bg = -2144128205, col_main_editbk = 3355443,
+                    genlist_bg = 3487029, genlist_fg = 12566463, col_main_text2 = 9211020, col_main_text = 12566463,
+                    col_toolbar_text_on = 10009626, genlist_selbg = 6776679 }
+
+h.test("Auto on REAPER's Default 7.0 theme: labels read on the dark background, fields stay dark", function()
+  withTheme(function()
+    stub.themeColors = DEFAULT7
+    theme.setPalette("auto")
+    local c = theme.C
+    h.eq(c.winBg, 0x333333FF, "bg is the main window background")
+    h.truthy(contrastOf(c.text, c.winBg) >= 7, "text/bg " .. contrastOf(c.text, c.winBg))
+    h.truthy(contrastOf(c.text, c.frame) >= 4.5, "text/field " .. contrastOf(c.text, c.frame))
+    h.truthy(contrastOf(c.textDim, c.winBg) >= 4.5, "dim/bg " .. contrastOf(c.textDim, c.winBg))
+    h.truthy(contrastOf(c.textDim, c.winBg) < contrastOf(c.text, c.winBg), "dim text stays below the text")
+    h.truthy(lumOf(c.frame) < 0.2, ("field stays dark on a dark background: %08X"):format(c.frame))
+    h.truthy(contrastOf(c.frame, c.childBg) >= 1.1, "field/panel " .. contrastOf(c.frame, c.childBg))
+  end)
+end)
+
+h.test("Auto on the WT AntiTheme: fields and fader frames stand apart from the background", function()
+  withTheme(function()
+    stub.themeColors = ANTITHEME
+    theme.setPalette("auto")
+    local c = theme.C
+    h.eq(c.winBg, 0x333333FF); h.eq(c.text, 0xBFBFBFFF, "the theme's own text reads, so it is kept")
+    h.truthy(contrastOf(c.frame, c.winBg) >= 1.1, "field/bg " .. contrastOf(c.frame, c.winBg))
+    h.truthy(contrastOf(c.frame, c.childBg) >= 1.1, "field/panel " .. contrastOf(c.frame, c.childBg))
+    h.truthy(contrastOf(c.text, c.frame) >= 4.5, "text/field " .. contrastOf(c.text, c.frame))
+  end)
+end)
+
+h.test("Auto falls back: no bg -> Contour; no accent -> teal; accent == bg -> genlist_selbg", function()
   withTheme(function()
     stub.themeColors = {}
     theme.setPalette("auto")
     for _, k in ipairs(sortedKeys(CONTOUR_NOW)) do h.eq(theme.C[k], CONTOUR_NOW[k], "no theme: " .. k) end
-    -- bg, text or accent missing => no spec
-    h.eq(theme.autoSpec(readFrom({ col_main_bg2 = 0x202020, genlist_fg = 0xFFFFFF })), nil, "no accent")
-    h.eq(theme.autoSpec(readFrom({ col_main_bg2 = 0x202020, col_toolbar_text_on = 0x46BAFE })), nil, "no text")
+    -- only a missing bg => no spec. A missing accent takes the Contour teal, a missing text is built from the bg
+    -- (both on the theme's own background; test_theme_floors checks the floors).
+    local s = theme.autoSpec(readFrom({ col_main_bg2 = 0x202020, genlist_fg = 0xFFFFFF }))
+    h.eq(s.accent, 0x2E8B9B, "no accent -> teal"); h.eq(s.bg, 0x202020, "no accent: bg kept")
+    s = theme.autoSpec(readFrom({ col_main_bg2 = 0x202020, col_toolbar_text_on = 0x46BAFE }))
+    h.truthy(contrastOf((s.text << 8) | 0xFF, 0x202020FF) >= 7, "no text -> built from the bg at 7:1")
     h.eq(theme.autoSpec(readFrom({ genlist_fg = 0xFFFFFF, col_toolbar_text_on = 0x46BAFE })), nil, "no bg")
     -- GetThemeColor / ColorFromNative unknown to the API (the stub's catch-all then returns nil)
     local gt, cn = reaper.GetThemeColor, reaper.ColorFromNative
@@ -717,8 +758,9 @@ h.test("Auto falls back: nothing found -> Contour; accent == bg -> genlist_selbg
     stub.themeColors = nativeTheme(t)
     theme.setPalette("auto")
     h.eq(theme.C.accent, 0x46BAFEFF, "accent == bg -> genlist_selbg, through GetThemeColor")
-    t.genlist_selbg = 0x202228                 -- also too close to the bg: nothing usable, so Contour
-    h.eq(theme.autoSpec(readFrom(t)), nil, "no accent clears 2:1")
+    t.genlist_selbg = 0x202228                 -- also grey and too close to the bg: the Contour teal, theme kept
+    h.eq(theme.autoSpec(readFrom(t)).accent, 0x2E8B9B, "no accent clears 2:1 -> teal")
+    h.eq(theme.autoSpec(readFrom(t)).bg, 0x1E1F24, "no accent clears 2:1: bg kept")
   end)
 end)
 

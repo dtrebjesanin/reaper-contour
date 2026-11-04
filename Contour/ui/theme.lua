@@ -34,10 +34,11 @@ local function contrast(a, b)
 end
 local function rgba(c, a) return (c << 8) | a end
 
--- fg moved toward white or black, by the fewest 5% steps, until it reaches `minC` against EVERY colour in
--- `refs`. `preferDark` only orders the two directions (ties go to the first). If neither extreme gets there
--- the one with the better worst-case contrast wins.
-local function ensure(fg, refs, minC, preferDark)
+-- fg moved toward white or black, by the fewest steps (`steps` per full move, default 20, so 5% each), until it
+-- reaches `minC` against EVERY colour in `refs`. `preferDark` only orders the two directions (ties go to the
+-- first). If neither extreme gets there the one with the better worst-case contrast wins.
+local function ensure(fg, refs, minC, preferDark, steps)
+  steps = steps or 20
   local function worst(c)
     local w = math.huge
     for _, r in ipairs(refs) do w = math.min(w, contrast(c, r)) end
@@ -47,8 +48,8 @@ local function ensure(fg, refs, minC, preferDark)
   local targets = preferDark and { 0x000000, 0xFFFFFF } or { 0xFFFFFF, 0x000000 }
   local best, bestStep
   for _, tgt in ipairs(targets) do
-    for i = 1, 20 do
-      local c = mix(fg, tgt, i / 20)
+    for i = 1, steps do
+      local c = mix(fg, tgt, i / steps)
       if worst(c) >= minC then
         if not bestStep or i < bestStep then best, bestStep = c, i end
         break
@@ -89,23 +90,76 @@ local CONTOUR = {
   hudBg     = 0x12242BF7,                                          -- Transform overlay HUD panel
 }
 
+-- A field (input, button, fader frame) stands apart from the window and from the panel it sits on by this much.
+-- Contour draws fields without a border, so the fill is their only edge.
+local FIELD_MIN = 1.2
+-- WCAG 1.4.11 for controls that are not text: the accent-filled button on the window, the fader cap, slider grab
+-- and check mark on their field.
+local CONTROL_MIN = 3
+
+-- The field: `start` moved by the fewest 1% steps (toward white or black) until it stands apart from the window
+-- and the panel by FIELD_MIN while `text` still reads on it at 4.5:1. nil when no step gets there.
+local function separateField(start, bg, panel, text)
+  local function fits(c)
+    return contrast(c, bg) >= FIELD_MIN and contrast(c, panel) >= FIELD_MIN and contrast(c, text) >= 4.5
+  end
+  if fits(start) then return start end
+  local best, bestStep
+  for _, tgt in ipairs({ 0xFFFFFF, 0x000000 }) do
+    for i = 1, 100 do
+      local c = mix(start, tgt, i / 100)
+      if fits(c) then
+        if not bestStep or i < bestStep then best, bestStep = c, i end
+        break
+      end
+    end
+  end
+  return best
+end
+
 -- Expand a palette SPEC into the full key set. PURE (no reaper.* calls), so it can be unit-tested.
 -- spec, all 0xRRGGBB: bg, text, accent (required); field, dim, onAccent, hdr, grab (optional).
 --   field = input / button surface        hdr  = section-header text
 --   dim   = secondary text                grab = fader cap, slider grab and check mark
--- Contrast floors (WCAG): text vs bg and vs field >= 4.5, dim vs bg >= 4.5, onAccent vs accent >= 4.5. A
--- colour that falls short moves toward white (toward black on a light background).
+-- Floors (contrast ratios; tests/test_theme_floors.lua checks them for any input). The panel is the body child
+-- (childBg), the window is bg; every panel's body sits on the panel, its header and footer on the window.
+--   text, dim         >= 4.5 on window and panel (text also on the field)
+--   field             >= FIELD_MIN against window and panel
+--   accent            >= CONTROL_MIN on the window      grab >= CONTROL_MIN on the field
+--   onAccent          >= 4.5 on the accent              hdr  >= 3 on window and panel
+-- A colour that falls short moves toward white or black, by the fewest steps; a colour that meets its floor
+-- is kept exactly.
 function M.derive(spec)
-  local bg, accent = spec.bg, spec.accent
+  local bg = spec.bg
   local light = lum(bg) > 0.5
-  local field = spec.field or mix(bg, spec.text, 0.08)
-  local text = ensure(spec.text, { bg, field }, 4.5, light)
-  local dim = ensure(spec.dim or mix(text, bg, 0.45), { bg }, 4.5, light)
+  local panel = mix(bg, spec.text, 0.03)
+  local text = ensure(spec.text, { bg, panel }, 4.5, light)
+  local function worstOn(c) return math.min(contrast(c, bg), contrast(c, panel)) end
+  if worstOn(text) < 4.5 then
+    -- A mid-tone window (luminance near 0.18) gives even black or white text only about 4.6:1, and the
+    -- panel's step toward the text takes the rest. The panel then takes the window colour.
+    panel = bg
+    text = ensure(spec.text, { bg }, 4.5, light)
+  end
+  -- No field fits when the text only just reads on the window (a field moved toward the text takes too much
+  -- of its contrast, and a window near black or white leaves no room the other way). Then the text moves
+  -- further, to 7:1 first and to black or white last.
+  local field = separateField(spec.field or bg, bg, panel, text)
+  if not field then
+    text = ensure(text, { bg, panel }, 7, light, 100)
+    field = separateField(spec.field or bg, bg, panel, text)
+  end
+  if not field then
+    text = worstOn(0xFFFFFF) >= worstOn(0x000000) and 0xFFFFFF or 0x000000
+    field = separateField(spec.field or bg, bg, panel, text) or spec.field or bg
+  end
+  local dim = ensure(spec.dim or mix(text, bg, 0.45), { bg, panel }, 4.5, light)
+  local accent = ensure(spec.accent, { bg }, CONTROL_MIN, light, 100)
   local onAccent = spec.onAccent
     or (contrast(0x101010, accent) >= contrast(0xF8F8F8, accent) and 0x101010 or 0xF8F8F8)
   onAccent = ensure(onAccent, { accent }, 4.5, lum(accent) > 0.3)
-  local hdr = ensure(spec.hdr or accent, { bg }, 3.0, light)
-  local grab = spec.grab or accent
+  local hdr = ensure(spec.hdr or accent, { bg, panel }, 3.0, light)
+  local grab = ensure(spec.grab or accent, { field }, CONTROL_MIN, light, 100)
 
   local toward = light and 0x000000 or 0xFFFFFF   -- the direction "lighter" means against this background
   local accentH = mix(accent, toward, light and 0.20 or 0.25)
@@ -119,7 +173,7 @@ function M.derive(spec)
 
   return {
     text = rgba(text, 0xFF), textDim = rgba(dim, 0xFF),
-    winBg = rgba(bg, 0xFF), childBg = rgba(mix(bg, text, 0.03), 0xFF), popupBg = rgba(mix(bg, text, 0.05), 0xFF),
+    winBg = rgba(bg, 0xFF), childBg = rgba(panel, 0xFF), popupBg = rgba(mix(bg, text, 0.05), 0xFF),
     frame = rgba(field, 0xFF), frameH = rgba(frameH, 0xFF), frameA = rgba(frameA, 0xFF),
     accent = rgba(accent, 0xFF), accentH = rgba(accentH, 0xFF), accentA = rgba(accentA, 0xFF),
     accentDim = rgba(mix(accent, bg, 0.3), 0xFF),
@@ -149,8 +203,28 @@ function M.derive(spec)
 end
 
 -- Auto: map the REAPER theme onto a spec. `read(key)` returns a theme colour as 0xRRGGBB, or nil when the
--- key is missing; the first key that exists wins. Returns nil when bg, text or accent cannot be found (the
--- caller then uses the Contour table). Pure, so it can be fed a fake theme.
+-- key is missing. Returns nil only when the theme has no background (the caller then uses the Contour
+-- table). Pure, so it can be fed a fake theme. derive() then makes every colour meet its floor.
+--
+-- The keys come from different REAPER surfaces, and a theme need not make them match: Default 7.0 has a
+-- DARK main background (col_main_bg2 #333333) but a LIGHT list and edit box (genlist_fg #242B2B on
+-- genlist_bg #DCDEDE, col_main_editbk #DEE0E0). So each key is checked against the background:
+--   text   - the first key that reads on bg at 4.5:1. If none does, the best-reading key (or the background
+--            itself, with no text key), lifted to 7:1 so the dim text still has room below it.
+--   field  - the first key the text reads on at 4.5:1, so it sits on the same side as the background.
+--            derive() moves it until it stands apart (the WT AntiTheme's edit box IS the background).
+--   accent - a coloured key before a grey one: the first coloured key at 2:1 on bg, else the best coloured
+--            key, else the first grey key at 2:1, else the Contour teal. derive() lifts it to 3:1. A weak
+--            accent no longer drops the whole theme (Commala 5, Flat Madness Dark).
+local TEXT_KEYS   = { "genlist_fg", "col_main_text2", "col_main_text" }
+local FIELD_KEYS  = { "col_main_editbk", "genlist_bg" }
+local ACCENT_KEYS = { "col_toolbar_text_on", "genlist_selbg" }
+local TEAL = 0x2E8B9B   -- the Contour accent
+local function coloured(c)   -- chroma (max - min channel) of at least 10%: #435363 counts, #404040 does not
+  local r, g, b = rgb(c)
+  return math.max(r, g, b) - math.min(r, g, b) >= 0.1 * 255
+end
+
 function M.autoSpec(read)
   local function first(keys, usable)
     for _, k in ipairs(keys) do
@@ -158,12 +232,25 @@ function M.autoSpec(read)
       if v and (not usable or usable(v)) then return v end
     end
   end
-  local bg     = first({ "col_main_bg2", "col_main_bg" })
-  local field  = first({ "col_main_editbk", "genlist_bg" })
-  local text   = first({ "genlist_fg", "col_main_text2", "col_main_text" })
-  local accent = bg and first({ "col_toolbar_text_on", "genlist_selbg" }, function(v) return contrast(v, bg) >= 2 end)
-  if not (bg and text and accent) then return nil end
-  return { bg = bg, field = field, text = text, accent = accent, hdr = accent, grab = accent }
+  local function best(keys, usable, score)   -- the usable key with the highest score (the first on a tie)
+    local top, topScore
+    for _, k in ipairs(keys) do
+      local v = read(k)
+      if v and (not usable or usable(v)) and (not topScore or score(v) > topScore) then top, topScore = v, score(v) end
+    end
+    return top
+  end
+  local bg = first({ "col_main_bg2", "col_main_bg" })
+  if not bg then return nil end
+  local function onBg(v) return contrast(v, bg) end
+  local text = first(TEXT_KEYS, function(v) return onBg(v) >= 4.5 end)
+    or ensure(best(TEXT_KEYS, nil, onBg) or bg, { bg }, 7, lum(bg) > 0.5)
+  local field = first(FIELD_KEYS, function(v) return contrast(v, text) >= 4.5 end)
+  local accent = first(ACCENT_KEYS, function(v) return coloured(v) and onBg(v) >= 2 end)
+    or best(ACCENT_KEYS, coloured, onBg)
+    or first(ACCENT_KEYS, function(v) return onBg(v) >= 2 end)
+    or TEAL
+  return { bg = bg, field = field, text = text, accent = accent }
 end
 
 -- Cassatt, Kandinsky, Tam, Paquin and Klimt derive from MetBrewer by Blake Robert Mills
