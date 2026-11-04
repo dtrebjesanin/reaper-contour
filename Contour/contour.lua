@@ -1,5 +1,5 @@
 -- @description Contour
--- @version 1.3.2
+-- @version 1.3.3
 -- @author Danilo Trebjesanin
 -- @link https://github.com/dtrebjesanin/reaper-contour
 -- @about
@@ -28,15 +28,14 @@
 --
 --   Licensed under the GNU GPL v3 (or later). See the LICENSE file in the repository.
 -- @changelog
---   v1.3.2
---   Fix: Contour failed to open when its window was docked (1.3.0 and 1.3.1; the error was "ImGui_End:
---   expected a valid ImGui_Context*"). The new panel layout ended its body region twice when a short
---   docker, or the dock transition, clipped it. Reported on the forum, reproduced by docking to the bottom.
---   Fix: a live Generate drag could repeat its last write once per frame while the body was clipped.
---   Fix: the draw pad no longer asks for a zero-width button in a very narrow docker.
---   Fix: a failure inside the Generate or Reduce button can no longer leave the panel's disabled block open.
---   When a ReaImGui error does stop Contour, the console now shows the real error with the REAPER and
---   ReaImGui versions, instead of a follow-up error.
+--   v1.3.3
+--   Fix: with the Auto palette, labels were black on a dark background in REAPER's Default 7.0 theme,
+--   and fields and fader frames had no visible edge in the WT AntiTheme. Auto now checks each theme
+--   colour against the panel background before it uses it.
+--   Every palette now keeps a minimum contrast for all it draws: text 4.5:1, fields 1.2:1 against the
+--   panel, and 3:1 for the accent, fader caps and check marks. Checked on 28 REAPER themes.
+--   A theme without a usable accent colour now keeps its own colours with the Contour teal, instead of
+--   switching to the whole Contour palette. The fixed palettes get slightly lighter fields.
 -- @provides
 --   [main] contour_transform.lua
 --   [nomain] core/arrangecoords.lua
