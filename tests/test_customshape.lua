@@ -236,6 +236,27 @@ h.test("clampPoints rounds shape fractional values and handles nil shape", funct
   h.eq(onePt(nil)[1].shape, 1,  "nil defaults to 1")
 end)
 
+-- REGRESSION (vertical steps): table.sort is not stable, so two points at one x (a step drawn with Snap
+-- onto an existing x) could swap on every save and load, flipping the step. Equal x keeps input order.
+h.test("clampPoints keeps the input order of points at the same x (a vertical step never flips)", function()
+  local pts = {}
+  for k = 20, 1, -1 do                                   -- descending x, so the sort must move every point
+    local x = k / 21
+    local up = (k % 2 == 0)
+    pts[#pts + 1] = { x = x, y = up and -0.5 or 0.5, shape = 1, tension = 0 }
+    pts[#pts + 1] = { x = x, y = up and 0.5 or -0.5, shape = 1, tension = 0 }
+  end
+  local out = cs.clampPoints(pts)
+  h.eq(#out, 40)
+  for i = 1, 40, 2 do
+    local k = (i + 1) // 2                               -- the output runs in ascending x: step 1 first
+    local up = (k % 2 == 0)
+    h.eq(out[i].y, up and -0.5 or 0.5, "step " .. k .. ": first point first")
+    h.eq(out[i + 1].y, up and 0.5 or -0.5, "step " .. k .. ": second point second")
+    h.eq(out[i]._i, nil, "no helper field left on the point")
+  end
+end)
+
 -- REGRESSION (phase + curve): when phase shifts the LEFT edge into the middle of a CURVED segment,
 -- the edge anchor must carry THAT segment's shape + tension so the visible partial curve stays curved.
 -- Old code hardcoded cp[1]'s shape, so a curved segment pushed against the edge by phase straightened

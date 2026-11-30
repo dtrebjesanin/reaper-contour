@@ -20,11 +20,13 @@ end
 -- Sort by x, clamp fields, pin first x=0 / last x=1.
 function M.clampPoints(points)
   local out = {}
-  for _, p in ipairs(points or {}) do
+  for i, p in ipairs(points or {}) do
     out[#out + 1] = { x = clampn(p.x, 0, 1), y = clampn(p.y, -1, 1),
-      shape = clampn(floor((tonumber(p.shape) or 1) + 0.5), 0, 5), tension = clampn(p.tension, -1, 1) }
+      shape = clampn(floor((tonumber(p.shape) or 1) + 0.5), 0, 5), tension = clampn(p.tension, -1, 1), _i = i }
   end
-  table.sort(out, function(a, b) return a.x < b.x end)
+  -- table.sort is not stable: equal x (a vertical step) keeps its input order, else the step can flip
+  table.sort(out, function(a, b) if a.x ~= b.x then return a.x < b.x end return a._i < b._i end)
+  for _, p in ipairs(out) do p._i = nil end
   if #out > 0 then out[1].x = 0; out[#out].x = 1 end
   return out
 end
