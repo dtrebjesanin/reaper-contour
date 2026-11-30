@@ -392,6 +392,34 @@ h.test("CC:write: t0 a hair past a whole tick still deletes what it writes on th
   end)
 end)
 
+-- The Live path (CC:writeBulk) shares assignTicks: a point just after a mid-tick t0 must not land on the
+-- tick of a snapshot event kept outside the span (two events on one tick draw as a stacked duplicate).
+h.test("CC:writeBulk: a point just after a mid-tick t0 never shares a tick with a kept snapshot event", function()
+  local midistream = require("core.midistream")
+  local FMT = "<i4Bs4"
+  local eot = string.pack(FMT, 0, 0, string.char(0xB0, 0x7B, 0x00))
+  local snap = midistream.decode(string.pack(FMT, 289, 0, string.char(0xB0, 7, 9)) .. eot)
+  local blob
+  local saved = { reaper.MIDI_SetAllEvts, reaper.GetMediaItemTake_Item }
+  reaper.MIDI_SetAllEvts = function(_t, b) blob = b; return true end
+  reaper.GetMediaItemTake_Item = function() return nil end   -- no item: clampToLoop leaves the span alone
+  local ok, err = pcall(function()
+    local c7 = target.CC.new("TAKE", nil, 7, 0)
+    local n = c7:writeBulk(snap, { { time = 2.893, value = 41 }, { time = 3.27, value = 69 } }, 2.8923, 3.5,
+                           { noUndo = true })
+    h.truthy(n and blob, "writeBulk wrote one buffer")
+    local perTick = {}
+    for _, e in ipairs(midistream.decode(blob).events) do
+      local status, lane = e.msg:byte(1, 2)
+      if status == 0xB0 and lane == 7 then perTick[e.ppq] = (perTick[e.ppq] or 0) + 1 end
+    end
+    h.eq(perTick[289], 1, "tick 289 holds only the kept snapshot event")
+    h.eq(perTick[290], 1, "the first point lands on the first whole tick at or after t0")
+  end)
+  reaper.MIDI_SetAllEvts, reaper.GetMediaItemTake_Item = saved[1], saved[2]
+  if not ok then error(err, 0) end
+end)
+
 -- The top bound is the last kept tick (one whole tick inside t1, rounded); a de-collision bump at the
 -- ceiling must not leave a fractional tick (ppq1 - 1 = 349.5 was written as is).
 h.test("CC:write: dense points at a mid-tick t1 stay on whole ticks at or below the last kept tick", function()
