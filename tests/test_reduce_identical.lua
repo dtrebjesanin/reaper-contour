@@ -16,7 +16,7 @@ local function lcg(seed)                       -- fixed-seed generator, independ
   return function() s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648 end
 end
 
--- kind: noise | smooth | cubic (the review's cases) | eqtime | descend | neardup | backwards (importsel's).
+-- kind: noise | smooth | cubic (the review's cases) | eqtime | descend | neardup | backwards (edge cases).
 local function gen(kind, n, seed)
   local r, pts, v = lcg(seed), {}, 0.5
   for i = 1, n do
