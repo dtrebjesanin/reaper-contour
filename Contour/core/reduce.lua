@@ -59,49 +59,94 @@ end
 -- only the two endpoints are kept and the first is tagged with that shape. Value = v0 + (v1-v0)*e(x).
 -- The eases match REAPER's rendering: slow start/end is the native-sine arc; fast start/end are the
 -- quarter-sine eases that compose the native parametric sine (both proven by test_native_match.lua).
+-- The eases are customshape.segEase(shape, x, 0) written out, operation for operation, so the fit loop
+-- skips two calls per point (tests/test_reduce_identical.lua checks the output stays bit-identical).
+local cos, sin, pi = math.cos, math.sin, math.pi
 local CANDIDATES = {
-  { shape = 1, ease = function(x) return customshape.segEase(1, x, 0) end },   -- linear
-  { shape = 2, ease = function(x) return customshape.segEase(2, x, 0) end },   -- slow start/end (S-curve)
-  { shape = 3, ease = function(x) return customshape.segEase(3, x, 0) end },   -- fast start (ease-out)
-  { shape = 4, ease = function(x) return customshape.segEase(4, x, 0) end },   -- fast end  (ease-in)
+  { shape = 1, ease = function(x) return x end },                        -- linear
+  { shape = 2, ease = function(x) return (1 - cos(pi * x)) / 2 end },    -- slow start/end (S-curve)
+  { shape = 3, ease = function(x) return sin(pi * x / 2) end },          -- fast start (ease-out)
+  { shape = 4, ease = function(x) return 1 - cos(pi * x / 2) end },      -- fast end  (ease-in)
 }
 
 local function withShape(p, shape, tension)
   return { time = p.time, value = p.value, shape = shape, tension = tension or 0, sel = p.sel }
 end
 
--- Max vertical error (and where it peaks) of REAPER's shape-5 bezier with tension T over the chord's
--- interior points. value(x) = p0.value + dv * bezierFrac(x, T) — exactly what REAPER will render.
-local function maxBezErr(points, i, j, p0, dt, dv, T)
+-- Max vertical error (and where it peaks) of the curve value(x) = p0.value + dv * ease(x, T) over the
+-- chord's interior points. With `bound` it gives up early and returns nil as soon as some error reaches
+-- bound (such a curve can never beat the best one so far); `probe`, the previous worst index, is tried
+-- first because it usually crosses the bound at once. Without bound it returns the exact max and the
+-- first index where it peaks, as before.
+local function maxErrOf(points, i, j, p0, dt, dv, ease, T, bound, probe)
+  local t0, v0 = p0.time, p0.value
+  if bound and probe then
+    local pk = points[probe]
+    local x = (dt == 0) and 0 or (pk.time - t0) / dt
+    if abs(pk.value - (v0 + dv * ease(x, T))) >= bound then return nil end
+  end
   local maxErr, maxK = 0, i + 1
   for k = i + 1, j - 1 do
     local pk = points[k]
-    local x = (dt == 0) and 0 or (pk.time - p0.time) / dt
-    local e = abs(pk.value - (p0.value + dv * customshape.bezierFrac(x, T)))
-    if e > maxErr then maxErr, maxK = e, k end
+    local x = (dt == 0) and 0 or (pk.time - t0) / dt
+    local e = abs(pk.value - (v0 + dv * ease(x, T)))
+    if e > maxErr then
+      maxErr, maxK = e, k
+      if bound and e >= bound then return nil end
+    end
   end
   return maxErr, maxK
 end
 
 -- Best bezier tension for the chord, by a coarse-to-fine 1-D scan over T in [-1,1] (the error surface
 -- isn't guaranteed unimodal, so scan rather than ternary-search). Returns tension, its max error, and
--- the peak index. Only worth calling as a "rescue" when the fixed shapes don't fit.
+-- the peak index. Only worth calling as a "rescue" when the fixed shapes don't fit. A tension is taken
+-- only when it is strictly better, so a pass that gives up at the best error so far changes nothing.
+local bezierFrac = customshape.bezierFrac           -- REAPER's exact shape-5 bezier
 local function fitBezier(points, i, j, p0, dt, dv)
   local bestT, bestErr, bestK = 0, nil, i + 1
   for n = 0, 20 do                                   -- coarse: T = -1 .. 1 step 0.1
     local T = -1 + n * 0.1
-    local e, k = maxBezErr(points, i, j, p0, dt, dv, T)
-    if not bestErr or e < bestErr then bestErr, bestT, bestK = e, T, k end
+    local e, k = maxErrOf(points, i, j, p0, dt, dv, bezierFrac, T, bestErr, bestK)
+    if e and (not bestErr or e < bestErr) then bestErr, bestT, bestK = e, T, k end
   end
   local c = bestT
   for n = -9, 9 do                                   -- fine: +/-0.09 around the coarse best, step 0.01
     local T = c + n * 0.01
     if T >= -1 and T <= 1 and n ~= 0 then
-      local e, k = maxBezErr(points, i, j, p0, dt, dv, T)
-      if e < bestErr then bestErr, bestT, bestK = e, T, k end
+      local e, k = maxErrOf(points, i, j, p0, dt, dv, bezierFrac, T, bestErr, bestK)
+      if e and e < bestErr then bestErr, bestT, bestK = e, T, k end
     end
   end
   return bestT, bestErr, bestK
+end
+
+-- Can ANY bezier tension fit points[i]..points[j] within eps? A shape-5 segment is monotonic and stays
+-- between its end values for every tension in [-1, 1] (test_reduce_identical.lua checks this numerically),
+-- so the answer is no when a point leaves that band by more than eps, or, with times in order, falls more
+-- than 2 x eps below an earlier point (the curve rises in between, so one of the two misses by over eps).
+-- O(m), against 39 bisection passes for fitBezier. The 1e-9 relative margin keeps the test on the safe
+-- side of rounding: it may let a hopeless stretch through to fitBezier, never block one that fits.
+local function bezierMayFit(points, i, j, eps, dt, dv)
+  local sgn = (dv > 0) and 1 or -1
+  local a0, a1 = sgn * points[i].value, sgn * points[j].value
+  local slack = 1e-9 * (abs(a0) + abs(a1) + eps)
+  local lo, hi, fall = a0 - eps - slack, a1 + eps + slack, 2 * eps + slack
+  local inOrder, prevT, run = dt > 0, points[i].time, a0
+  for k = i + 1, j - 1 do
+    local pk = points[k]
+    local v = sgn * pk.value
+    if v < lo or v > hi then return false end
+    if inOrder then
+      if pk.time < prevT then inOrder = false              -- unsorted times: the fall test no longer holds
+      else
+        if v < run - fall then return false end
+        if v > run then run = v end
+        prevT = pk.time
+      end
+    end
+  end
+  return true
 end
 
 -- Best-fitting candidate for the chord points[i]..points[j]: the shape with the smallest MAX vertical
@@ -114,18 +159,15 @@ local function fitOne(points, i, j, eps)
   local dt, dv = p1.time - p0.time, p1.value - p0.value
   local best
   for _, cand in ipairs(CANDIDATES) do
-    local maxErr, maxK = 0, i + 1
-    for k = i + 1, j - 1 do
-      local pk = points[k]
-      local x = (dt == 0) and 0 or (pk.time - p0.time) / dt
-      local e = abs(pk.value - (p0.value + dv * cand.ease(x)))
-      if e > maxErr then maxErr, maxK = e, k end
+    local maxErr, maxK = maxErrOf(points, i, j, p0, dt, dv, cand.ease, nil, best and best.err, best and best.splitIdx)
+    if maxErr and (not best or maxErr < best.err) then
+      best = { shape = cand.shape, err = maxErr, splitIdx = maxK, tension = 0 }
     end
-    if not best or maxErr < best.err then best = { shape = cand.shape, err = maxErr, splitIdx = maxK, tension = 0 } end
   end
-  if best.err > eps and dv ~= 0 and dt ~= 0 then     -- rescue: only when no fixed shape fits a non-flat,
-    local bt, be, bk = fitBezier(points, i, j, p0, dt, dv)   -- non-vertical stretch (dt==0 -> every x=0,
-    if be and be <= eps then best = { shape = 5, err = be, splitIdx = bk, tension = bt } end   -- futile)
+  if best.err > eps and dv ~= 0 and dt ~= 0          -- rescue: only when no fixed shape fits a non-flat,
+    and bezierMayFit(points, i, j, eps, dt, dv) then -- non-vertical stretch (dt==0 -> every x=0, futile)
+    local bt, be, bk = fitBezier(points, i, j, p0, dt, dv)
+    if be and be <= eps then best = { shape = 5, err = be, splitIdx = bk, tension = bt } end
   end
   return best
 end
