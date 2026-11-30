@@ -253,28 +253,53 @@ local function deleteCCInRange(take, lane, chan, ppq0, ppq1)
   end
 end
 
--- Assign each point a STRICTLY-INCREASING integer ppq tick: clamp to [ppq0, ppq1-1], round
--- (floor(ppq+0.5) — matching encodeMerged), then bump any tick that ties the previous one to prev+1.
+-- The whole-tick bounds of a write over [ppq0, ppq1]: lo = the first whole tick at or after t0 (ppq0
+-- may fall mid-tick), hi = the last kept tick (one tick inside t1, rounded: floor(ppq1 - 1 + 0.5)).
+-- Rounding a point below lo put it under the write's own delete range [ppq0, ppq1], so repeated writes
+-- stacked events on that tick. A span too short to hold both keeps lo (inside the delete range
+-- whenever the range holds a whole tick).
+local TICK_EPS = 1e-6
+local function tickBounds(ppq0, ppq1)
+  local lo = math.ceil(ppq0 - TICK_EPS)
+  local hi = math.floor(ppq1 - 0.5 + TICK_EPS)
+  if hi < lo then hi = lo end
+  return lo, hi
+end
+
+-- The start of a write's delete/split range: ppq0, or the whole tick tickBounds takes as lo when ppq0 sits a
+-- hair above it (float noise on a grid-aligned t0), so a point written on lo is always inside the range.
+local function rangeStart(ppq0)
+  local lo = math.ceil(ppq0 - TICK_EPS)
+  return (lo < ppq0) and lo or ppq0
+end
+
+-- The nearest whole tick to time t, clamped to [lo, hi].
+local function clampedTick(take, t, lo, hi)
+  local tick = math.floor(reaper.MIDI_GetPPQPosFromProjTime(take, t) + 0.5)
+  if tick < lo then return lo elseif tick > hi then return hi end
+  return tick
+end
+
+-- Assign each point a STRICTLY-INCREASING integer ppq tick: round (floor(ppq+0.5) — matching
+-- encodeMerged) and clamp to tickBounds' [lo, hi], then bump any tick that ties the previous one to prev+1.
 -- This stops two near-coincident points — e.g. a saw's reset (peak + instant drop) at short spans —
 -- from landing on the SAME tick, which REAPER drew as a STACKED DUPLICATE CC ("square" block) with a
 -- scrambled within-tick order (the user-reported "saw/pump look like squares"). Points are processed
 -- in TIME order (CC events are tick-positioned, so insertion order is irrelevant); the result is
 -- stored on pt._tick for both the writer and applyPointShapes. Mutates the point tables.
 local function assignTicks(take, points, ppq0, ppq1)
-  local floor = math.floor
+  local lo, hi = tickBounds(ppq0, ppq1)
   local ordered = {}
   for i = 1, #points do ordered[i] = points[i] end
   table.sort(ordered, function(a, b) return (a.time or 0) < (b.time or 0) end)
   local lastTick
   for _, pt in ipairs(ordered) do
-    local ppq = reaper.MIDI_GetPPQPosFromProjTime(take, pt.time)
-    if ppq > ppq1 - 1 then ppq = ppq1 - 1 elseif ppq < ppq0 then ppq = ppq0 end
-    local tick = floor(ppq + 0.5)
+    local tick = clampedTick(take, pt.time, lo, hi)
     if lastTick and tick <= lastTick then tick = lastTick + 1 end
-    -- Re-clamp after the de-collision bump so an assigned tick never marches past ppq1-1 for very
+    -- Re-clamp after the de-collision bump so an assigned tick never marches past hi for very
     -- dense input. Over-dense input may then legitimately re-collide at the ceiling — acceptable; the
     -- goal is to never write past the range.
-    if tick > ppq1 - 1 then tick = ppq1 - 1 end
+    if tick > hi then tick = hi end
     lastTick = tick
     pt._tick = tick
   end
@@ -287,14 +312,10 @@ end
 local function applyPointShapes(take, chan, lane, ppq0, ppq1, points)
   if not reaper.MIDI_SetCCShape then return end
   local floor = math.floor
+  local lo, hi = tickBounds(ppq0, ppq1)
   local byTick = {}
   for _, pt in ipairs(points) do
-    local tick = pt._tick
-    if not tick then
-      local ppq = reaper.MIDI_GetPPQPosFromProjTime(take, pt.time)
-      if ppq > ppq1 - 1 then ppq = ppq1 - 1 elseif ppq < ppq0 then ppq = ppq0 end
-      tick = floor(ppq + 0.5)
-    end
+    local tick = pt._tick or clampedTick(take, pt.time, lo, hi)
     byTick[tick] = { shape = pt.shape or 1, tension = pt.tension or 0.0 }
   end
   local _, _, ccCount = reaper.MIDI_CountEvts(take)
@@ -329,7 +350,7 @@ function CC:write(points, t0, t1, opts)
 
   t0, t1 = clampToLoop(take, t0, t1)       -- looped item: never write past the first iteration
   if not t0 then return nil, t1 end
-  local ppq0 = reaper.MIDI_GetPPQPosFromProjTime(take, t0)
+  local ppq0 = rangeStart(reaper.MIDI_GetPPQPosFromProjTime(take, t0))
   local ppq1 = reaper.MIDI_GetPPQPosFromProjTime(take, t1)
 
   -- The actual replace-in-range body. Runs inside pcall so a thrown Reaper call can never
@@ -338,8 +359,8 @@ function CC:write(points, t0, t1, opts)
     -- Clear the existing lane+channel CCs across the full range first (Replace mode).
     deleteCCInRange(take, writeLane, chan, ppq0, ppq1)
 
-    -- Strictly-increasing ticks (clamped 1 tick inside the selection so the last point's trailing
-    -- segment isn't clipped). De-colliding here keeps a saw's reset (peak + drop) on two ticks
+    -- Strictly-increasing whole ticks (never below the first tick at or after t0, never above the last
+    -- kept tick 1 tick inside the selection, so the last point's trailing segment isn't clipped). De-colliding here keeps a saw's reset (peak + drop) on two ticks
     -- instead of stacking a duplicate CC on one tick.
     assignTicks(take, points, ppq0, ppq1)
     local written = 0
@@ -458,7 +479,7 @@ function CC:writeBulk(snapshot, points, t0, t1, opts)
 
   t0, t1 = clampToLoop(take, t0, t1)       -- looped item: never write past the first iteration
   if not t0 then return nil, t1 end
-  local ppq0 = reaper.MIDI_GetPPQPosFromProjTime(take, t0)
+  local ppq0 = rangeStart(reaper.MIDI_GetPPQPosFromProjTime(take, t0))
   local ppq1 = reaper.MIDI_GetPPQPosFromProjTime(take, t1)
 
   -- PERF: the immutable events (notes + other lanes + our lane outside [ppq0,ppq1]) don't change

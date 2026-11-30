@@ -335,6 +335,78 @@ h.test("Generate envelope write inserts points unselected (no sel field)", funct
   h.eq(rec.ins[1].sel, false)
 end)
 
+-- ---- CC:write tick bounds (regression: a mid-tick t0 rounded a point below its own delete range) ----
+-- A minimal writable MIDI mock over ccEvents: insert appends, delete removes by index, sort by ppq.
+local function withWritableCC(fn)
+  local saved = {}
+  local mock = {
+    GetMediaItemTake_Item = function() return nil end,   -- no item: clampToLoop leaves the span alone
+    MIDI_DeleteCC = function(_t, i) table.remove(ccEvents, i + 1); return true end,
+    MIDI_InsertCC = function(_t, sel, _m, ppq, _st, chan, lane, val)
+      ccEvents[#ccEvents + 1] = { ppq = ppq, chan = chan, lane = lane, val = val, sel = sel }; return true
+    end,
+    MIDI_Sort = function() table.sort(ccEvents, function(a, b) return a.ppq < b.ppq end) end,
+  }
+  for k, v in pairs(mock) do saved[k] = reaper[k]; reaper[k] = v end
+  local ok, err = pcall(fn)
+  for k in pairs(mock) do reaper[k] = saved[k] end
+  for i = #ccEvents, 1, -1 do ccEvents[i] = nil end
+  if not ok then error(err, 0) end
+end
+
+local function lane7()
+  local out = {}
+  for _, e in ipairs(ccEvents) do if e.lane == 7 then out[#out + 1] = e end end
+  return out
+end
+
+-- With t0 mid-tick (ppq0 = 289.23) a point in the first half tick (289.3) used to round to 289: below
+-- the delete range [289.23, 350], so a second identical write stacked a twin on the event kept at 289.
+h.test("CC:write: a point just after a mid-tick t0 stays inside the delete range (two writes = one)", function()
+  withWritableCC(function()
+    ccEvents[1] = { ppq = 289, chan = 0, lane = 7, val = 9 }
+    local c7 = target.CC.new("TAKE", nil, 7, 0)
+    for _ = 1, 2 do
+      c7:write({ { time = 2.893, value = 41 }, { time = 3.27, value = 69 } }, 2.8923, 3.5, { noUndo = true })
+    end
+    local onTick = 0
+    for _, e in ipairs(lane7()) do if math.floor(e.ppq + 0.5) == 289 then onTick = onTick + 1 end end
+    h.eq(onTick, 1, "tick 289 holds only the event outside the span")
+    h.eq(#lane7(), 3, "repeated writes do not compound")
+    h.eq(lane7()[2].ppq, 290, "the first point lands on the first whole tick at or after t0")
+  end)
+end)
+
+-- Float noise on a grid-aligned t0 (ppq0 = 289.0000005): the first whole tick (289) must still be inside
+-- the delete range, else a second write stacks a twin there.
+h.test("CC:write: t0 a hair past a whole tick still deletes what it writes on that tick", function()
+  withWritableCC(function()
+    local c7 = target.CC.new("TAKE", nil, 7, 0)
+    for _ = 1, 2 do
+      c7:write({ { time = 2.89, value = 41 }, { time = 3.27, value = 69 } }, 2.890000005, 3.5, { noUndo = true })
+    end
+    local onTick = 0
+    for _, e in ipairs(lane7()) do if e.ppq == 289 then onTick = onTick + 1 end end
+    h.eq(onTick, 1, "one event on tick 289 after two writes")
+    h.eq(#lane7(), 2, "repeated writes do not compound")
+  end)
+end)
+
+-- The top bound is the last kept tick (one whole tick inside t1, rounded); a de-collision bump at the
+-- ceiling must not leave a fractional tick (ppq1 - 1 = 349.5 was written as is).
+h.test("CC:write: dense points at a mid-tick t1 stay on whole ticks at or below the last kept tick", function()
+  withWritableCC(function()
+    local c7 = target.CC.new("TAKE", nil, 7, 0)
+    c7:write({ { time = 3.49, value = 1 }, { time = 3.495, value = 2 }, { time = 3.5, value = 3 } },
+             3.0, 3.505, { noUndo = true })
+    for _, e in ipairs(lane7()) do
+      h.eq(e.ppq, math.floor(e.ppq), "whole tick")
+      h.truthy(e.ppq <= 350, "never above the last kept tick (350), got " .. tostring(e.ppq))
+      h.truthy(e.ppq >= 300, "never below the first whole tick at or after t0")
+    end
+  end)
+end)
+
 -- ---- silent-destructive guard: delete happened but no insert succeeded -> failure, not false success
 h.test("ENV write reports failure (not success) when every insert fails after the delete", function()
   resetRec()
