@@ -257,6 +257,66 @@ h.test("Generate preset: a Custom-based preset embeds + materialises its drawing
   h.eq(g2.custom.store[g2.custom.idx].name, "Wobble", "and select it")
 end)
 
+-- REGRESSION: recall upserted the embedded drawing by the preset's name, so it replaced the points of a
+-- user drawing that shared the name. That drawing now stays; the embedded one goes under a free name.
+local customshape = require("core.customshape")
+local function presetWith(name, y)
+  local pts = { { x = 0, y = -y, shape = 1, tension = 0 }, { x = 0.5, y = y, shape = 2, tension = 0 },
+                { x = 1, y = -y, shape = 1, tension = 0 } }
+  local g = baseG(); g.shapeIdx = 12   -- Custom
+  return { name = name, params = generate._captureParams(g), points = customshape.encodePoints(pts) }, pts
+end
+local function userStore(drawings)     -- a Custom store holding the user's own drawings, first selected
+  local store = {}
+  for _, d in ipairs(drawings) do store[#store + 1] = { name = d[1], points = customshape.clampPoints(d[2]) } end
+  return { store = store, idx = 1, gridX = 4, gridY = 2, snap = false, padH = 200, ghost = true }
+end
+local function slotOf(store, name)
+  for i, sh in ipairs(store) do if sh.name == name then return i end end
+end
+local mine = { { x = 0, y = 0.3, shape = 1, tension = 0 }, { x = 1, y = -0.3, shape = 1, tension = 0 } }
+
+h.test("Generate preset recall: a user drawing with the preset's name and other points is kept; the copy is 'Wobble 2'", function()
+  stub.reset()
+  local pr = presetWith("Wobble", 0.8)
+  local g = baseG(); g.custom = userStore({ { "Wobble", mine } })
+  generate._recallGenPreset(g, pr)
+  local store = g.custom.store
+  h.eq(customshape.encodePoints(store[slotOf(store, "Wobble")].points),
+       customshape.encodePoints(customshape.clampPoints(mine)), "the user's drawing keeps its points")
+  h.eq(store[g.custom.idx].name, "Wobble 2", "the embedded drawing is stored under a free name and selected")
+  h.eq(customshape.encodePoints(store[g.custom.idx].points), pr.points)
+  local saved = customshape.decode(reaper.GetExtState("Contour", "customPresets"))
+  h.eq(customshape.encodePoints(saved[slotOf(saved, "Wobble")].points),
+       customshape.encodePoints(customshape.clampPoints(mine)), "the saved store keeps the user's points too")
+  local count = #store
+  generate._recallGenPreset(g, pr)                    -- recalled again: the copy is reused, no "Wobble 3"
+  h.eq(store[g.custom.idx].name, "Wobble 2", "the earlier copy is selected again")
+  h.eq(#store, count, "no new drawing")
+  h.eq(slotOf(store, "Wobble 3"), nil)
+end)
+
+h.test("Generate preset recall: a drawing with the preset's name and the same points is reused", function()
+  stub.reset()
+  local pr, pts = presetWith("Wobble", 0.8)
+  local g = baseG(); g.custom = userStore({ { "Other", mine }, { "Wobble", pts } })
+  generate._recallGenPreset(g, pr)
+  h.eq(g.custom.store[g.custom.idx].name, "Wobble", "the existing drawing is selected")
+  h.eq(#g.custom.store, 2, "no second drawing")
+end)
+
+h.test("Generate preset recall: a user's own 'Wobble 2' with other points is skipped too ('Wobble 3')", function()
+  stub.reset()
+  local pr = presetWith("Wobble", 0.8)
+  local other = { { x = 0, y = -0.6, shape = 1, tension = 0 }, { x = 1, y = 0.6, shape = 1, tension = 0 } }
+  local g = baseG(); g.custom = userStore({ { "Wobble", mine }, { "Wobble 2", other } })
+  generate._recallGenPreset(g, pr)
+  local store = g.custom.store
+  h.eq(store[g.custom.idx].name, "Wobble 3")
+  h.eq(customshape.encodePoints(store[slotOf(store, "Wobble 2")].points),
+       customshape.encodePoints(customshape.clampPoints(other)), "'Wobble 2' keeps its points")
+end)
+
 h.test("Generate preset: a non-Custom preset embeds no drawing", function()
   stub.reset()
   local g = baseG(); g.shapeIdx = 1   -- Sine

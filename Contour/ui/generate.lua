@@ -307,18 +307,32 @@ local function genPresetPoints(g)
   return customshape.encodePoints(activePoints(g))
 end
 -- Recall a Generate preset: apply its controls, and if it embeds a Custom drawing (and lands on the
--- Custom shape), materialize that drawing into the Shape library — upsert a Shape named after the
--- preset and select it — so the preset reproduces its exact curve without depending on external state.
+-- Custom shape), materialize that drawing into the Shape library and select it, so the preset reproduces
+-- its exact curve without depending on external state. A drawing is never overwritten: the preset's
+-- name, then its numbered copies ("Wobble 2", "Wobble 3", ...) are tried in turn, the first with the
+-- same points is selected, and the first free name gets a new copy.
 local function recallGenPreset(g, pr)
   applyParams(g, pr.params)
   local sid = SHAPES[(g.shapeIdx or 0) + 1] and SHAPES[(g.shapeIdx or 0) + 1].id
   if pr.points and pr.points ~= "" and sid == "custom" then
     if not g.custom then g.custom = loadCustom() end
+    local store = g.custom.store
     local pts = customshape.clampPoints(customshape.decodePoints(pr.points))
-    local slot
-    for i, sh in ipairs(g.custom.store) do if sh.name == pr.name then slot = i; break end end
-    if slot then g.custom.store[slot].points = pts
-    else g.custom.store[#g.custom.store + 1] = { name = pr.name, points = pts }; slot = #g.custom.store end
+    local enc = customshape.encodePoints(pts)
+    local function slotOf(name)
+      for i, sh in ipairs(store) do if sh.name == name then return i end end
+    end
+    local name, k = pr.name, 1
+    local slot = slotOf(name)
+    while slot and customshape.encodePoints(customshape.clampPoints(store[slot].points)) ~= enc do
+      k = k + 1
+      name = pr.name .. " " .. k
+      slot = slotOf(name)
+    end
+    if not slot then
+      store[#store + 1] = { name = name, points = pts }
+      slot = #store
+    end
     g.custom.idx = slot
     saveCustom(g.custom)
   end
