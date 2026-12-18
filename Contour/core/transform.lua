@@ -194,6 +194,15 @@ function M.reverse(points, tmin, tmax)
   return out
 end
 
+-- Reverse the ORDER of the values and keep every time: point i takes the value of point n+1-i. One-shot.
+-- The Reverse of the "Selected points only" scope, which never changes a time (a rising row of points
+-- becomes a falling one). Each point keeps its own shape and tension, which belong to its position.
+function M.reverseValues(points)
+  local out, n = {}, #points
+  for i = 1, n do out[i] = copy(points[i], nil, points[n - i + 1].v) end
+  return out
+end
+
 -- Mirror values about (lo+hi)/2: v' = lo+hi-v. lo/hi = lane range (absolute) or selection range (relative).
 function M.flip(points, lo, hi)
   local out = {}

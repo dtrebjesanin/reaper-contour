@@ -8,7 +8,7 @@ Contour replaces a pile of scattered modulation and shaping tools with a single 
 |-----------|--------------|
 | **Generate** | Draw LFO shapes (sine, square, saw, triangle, parametric, …) onto the target, with a live, non-destructive preview that matches REAPER's native CC LFO. |
 | **Reduce** | Thin point density with an adjustable tolerance — live and non-destructive. |
-| **Transform** | A mouse overlay to **stretch / scale / compress / warp / tilt / reverse / flip** the selected points (or a time selection or razor area) directly under the cursor. |
+| **Transform** | A mouse overlay to **stretch / scale / compress / warp / tilt / reverse / flip** the selected span (or a time selection or razor area) directly under the cursor, or to reshape only the selected points' values. |
 
 All three work on **track envelopes**, **take envelopes**, **automation items**, and **MIDI CC** (any visible CC lane, any MIDI channel).
 
@@ -87,7 +87,12 @@ After installing, search the **Actions** list (Actions → Show action list) for
 
 - **Generate** — pick the target, choose a shape + rate + amplitude (+ phase, swing, skew…), watch the live preview, then apply. Output replaces the time selection or razor area.
 - **Reduce** — choose a scope (time selection or razor area / entire item / selected points) and drag the amount; the preview thins the points live. 0% restores the original. A razor area on the lane takes the place of the time selection.
-- **Transform** — make a selection (points, time, or a razor area), launch the overlay, and drag the on-shape handles. Run directly (action or hotkey), Transform takes a razor area on the lane over selected points; with several areas on the lane, it asks for one:
+- **Transform** — make a selection (points, time, or a razor area), launch the overlay, and drag the on-shape handles. The panel's **Scope** picks what moves:
+  - **Time selection / Razor area** — every point in the range.
+  - **Selected span** — every point from the first selected point to the last, selected or not. This is also what a direct run (action or hotkey) uses for selected points.
+  - **Selected points only** — only the selected points move, and only up or down: the points between them stay where they are. Stretch is hidden, Warp bends values only, and Reverse swaps the values end to end while every point keeps its time. Handy for patterns, e.g. ramp the top row of a stepped shape up and the bottom row down.
+
+  Run directly (action or hotkey), Transform takes a razor area on the lane over selected points; with several areas on the lane, it asks for one:
   - **↔ Stretch** (horizontal), **↕ Scale / Compress** (vertical, via the Curve knob), **✕ Warp** (push a region in X and/or Y), **↻ Tilt**.
   - **Shift + ✕ centre handle** moves every point by the same amount on one axis: up/down (values) or left/right (times), locked to the direction you start in. A left/right move stops as a block at the item edge; release Shift mid-drag to go back to Warp.
   - **Mouse wheel** = Curve · **Middle-click** = Power/Sine · **Right-click** = Symmetrical — each change echoes on the HUD's status line, so the shortcuts work with the panel collapsed too.

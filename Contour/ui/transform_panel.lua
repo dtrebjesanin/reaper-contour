@@ -3,7 +3,10 @@
 local M = {}
 local theme = require("ui.theme")
 local common = require("ui.common")
-M.scope = "points"  -- "points" | "timesel" — which region Launch hands to the tool
+-- Which region Launch hands to the tool: "points" = Selected span (every point from the first selected point
+-- to the last; also what a direct run picks), "selonly" = Selected points only (only the selected points, and
+-- only their values), "timesel" = the lane's range (time selection or razor area).
+M.scope = "points"
 
 -- Resolve the contour_transform action's command id so Launch can fire it via Main_OnCommand — which works
 -- regardless of which window is focused (a Main-section hotkey won't fire while the MIDI editor has focus).
@@ -25,8 +28,8 @@ end
 
 -- Shown (and Launch disabled) when the range scope (the dropdown then reads "Razor areas") would take several
 -- razor areas of the target lane:
--- the overlay has one box, so it needs one span. Same text as ui/overlay.lua's refusal. The Selected points
--- scope never asks for a razor area, so it never warns and Launch works (if the overlay later falls back to
+-- the overlay has one box, so it needs one span. Same text as ui/overlay.lua's refusal. The two Selected
+-- scopes never ask for a razor area, so they never warn and Launch works (if the overlay later falls back to
 -- the time-selection scope it refuses on its own). The text lives in ui/common.lua.
 function M.draw(ctx, state, detected)
   local severalAreas = detected ~= nil and detected.rangeSource == "razor"
@@ -37,13 +40,19 @@ function M.draw(ctx, state, detected)
 
   -- Scope: which region the tool operates on (handed to the tool at launch via ExtState). The same dropdown as
   -- Generate and Reduce: the range option first, named after the lane's range (common.rangeLabel), then
-  -- Selected points.
+  -- the two Selected scopes. (Reduce's "Selected points" thins only the selected points; Transform names its
+  -- span scope "Selected span" so the two panels never use one name for two behaviours.)
   do
-    local cur = (M.scope == "timesel") and 0 or 1
-    local items = common.rangeLabel(detected) .. "\0Selected points\0"
+    local cur = (M.scope == "timesel") and 0 or (M.scope == "selonly") and 2 or 1
+    local items = common.rangeLabel(detected) .. "\0Selected span\0Selected points only\0"
     reaper.ImGui_SetNextItemWidth(ctx, common.SCOPE_W)
     local changed, idx = reaper.ImGui_Combo(ctx, "Scope##tr_scope", cur, items, #items)
-    if changed and idx == 0 then M.scope = "timesel" elseif changed and idx == 1 then M.scope = "points" end
+    if changed then M.scope = (idx == 0) and "timesel" or (idx == 2) and "selonly" or "points" end
+  end
+  if M.scope == "points" then
+    reaper.ImGui_TextColored(ctx, theme.C.hint, "Every point from the first selected point to the last moves.")
+  elseif M.scope == "selonly" then
+    reaper.ImGui_TextColored(ctx, theme.C.hint, "Only the selected points move, and only up or down.")
   end
   local manyAreas = severalAreas and M.scope == "timesel"   -- after the dropdown pick: this frame's scope
 

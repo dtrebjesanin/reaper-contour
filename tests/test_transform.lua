@@ -294,4 +294,19 @@ h.test("orderByTime: an out-of-order point in an ascending list is moved into pl
   for i = 1, 4 do h.eq(out[i].v, i, "position " .. i) end
 end)
 
+h.test("reverseValues: the values swap ends, every time, shape, tension and selection stays", function()
+  local pts = { { t = 1, v = 0.2, shape = 1, tension = 0.1, sel = true },
+                { t = 2, v = 0.5, shape = 2, tension = 0.2, sel = true },
+                { t = 2, v = 0.9, shape = 3, tension = 0.3, sel = false } }
+  local out = tr.reverseValues(pts)
+  h.eq(#out, 3)
+  h.eq(out[1].v, 0.9); h.eq(out[2].v, 0.5); h.eq(out[3].v, 0.2)
+  for i = 1, 3 do
+    h.eq(out[i].t, pts[i].t, "time " .. i); h.eq(out[i].shape, pts[i].shape, "shape " .. i)
+    h.eq(out[i].tension, pts[i].tension, "tension " .. i); h.eq(out[i].sel, pts[i].sel, "sel " .. i)
+  end
+  h.eq(pts[1].v, 0.2, "the input is not changed")
+  h.eq(#tr.reverseValues({}), 0, "an empty list stays empty")
+end)
+
 h.run()

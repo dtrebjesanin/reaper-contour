@@ -259,9 +259,11 @@ local function ccSetup(detected, lane)
 end
 
 -- Read in-scope points (raw STORAGE values), tagged with their envelope index, for the explicit scope:
--- "points" = the selected points (error if none); "timesel" = points inside the lane's one razor area, else
--- inside the time selection (error if there is none, or the lane has several razor areas). Returns
--- region[], t0, t1, all[]  — or nil, message.
+-- "points" = the Selected span: every point from the first selected point to the last (error if none);
+-- "selonly" = Selected points only: just the selected points, over the same span; "timesel" = points inside
+-- the lane's one razor area, else inside the time selection (error if there is none, or the lane has several
+-- razor areas). Returns region[], t0, t1, all[]  — or nil, message. Every region point is the same table as
+-- its entry in all[] (splitRegion relies on that).
 local function readScope(detected, scope)
   local sel, all = {}, {}
   local isTakeEnv = detected.target == "envelope" and detected.details and detected.details.take
@@ -303,7 +305,7 @@ local function readScope(detected, scope)
     if #ranges == 0 then return nil, common.razorOutsideText(detected) end
     t0, t1 = ranges[1][1], ranges[1][2]
   elseif scope == "timesel" then
-    if not detected.hasTimeSel then return nil, common.noRangeText(detected) .. " — make one, or use Selected points" end
+    if not detected.hasTimeSel then return nil, common.noRangeText(detected) .. " — make one, or use Selected span" end
     t0, t1 = detected.t0, detected.t1
   else
     if #sel == 0 then return nil, "No points selected — select some, or use " .. common.rangeLabel(detected) end
@@ -311,8 +313,32 @@ local function readScope(detected, scope)
     for _, p in ipairs(sel) do if p.t < t0 then t0 = p.t end; if p.t > t1 then t1 = p.t end end
   end
   local region = {}
-  for _, p in ipairs(all) do if p.t >= t0 and p.t <= t1 then region[#region+1] = p end end
+  if scope == "selonly" then
+    for i = 1, #sel do region[i] = sel[i] end   -- the unselected points inside the span stay put
+  else
+    for _, p in ipairs(all) do if p.t >= t0 and p.t <= t1 then region[#region+1] = p end end
+  end
   return region, t0, t1, all
+end
+
+-- Split a read into the points that move (region) and the points that stay. keep = every point of all[]
+-- that is not in the region, by identity. For the span and range scopes that is exactly the points outside
+-- [t0, t1]; for "selonly" it also holds the unselected points inside the span, which the write's range delete
+-- removes and must put back. layout ("selonly" only, else nil) = the span's points in READ order, each
+-- { r = i } (region[i]) or { k = j } (keep[j]). That scope never changes a time, so the write walks the layout
+-- and every vertical step between a selected and an unselected point keeps its direction.
+local function splitRegion(region, all, scope, t0, t1)
+  local inRegion = {}
+  for i, p in ipairs(region) do inRegion[p] = i end
+  local keep, layout = {}, (scope == "selonly") and {} or nil
+  for _, p in ipairs(all or {}) do
+    local ri = inRegion[p]
+    if not ri then keep[#keep + 1] = p end
+    if layout and p.t >= t0 and p.t <= t1 then
+      layout[#layout + 1] = ri and { r = ri } or { k = #keep }
+    end
+  end
+  return keep, layout
 end
 
 function M.start(ctx, detected)
@@ -334,7 +360,12 @@ function M.start(ctx, detected)
   local hasRange = common.hasRange(detected)
   local razorRange = hasRange and detected.rangeSource == "razor"
   local scope
-  if handoff == "timesel" and hasRange then scope = "timesel"
+  if handoff == "selonly" then
+    -- Selected points only never falls back: a range would move every point, the one thing it promises not
+    -- to do. The handoff is consumed above, so a refusal cannot strand a later direct run.
+    if not pts then return false, "No points selected — select some, or pick another scope" end
+    scope = "selonly"
+  elseif handoff == "timesel" and hasRange then scope = "timesel"
   elseif handoff == "points" and pts then scope = "points"
   elseif razorRange then scope = "timesel"
   elseif pts then scope = "points"
@@ -343,7 +374,7 @@ function M.start(ctx, detected)
   else return false, "Select some points, or make " .. common.rangeWhat(detected) .. ", then launch Transform" end
   local region, t0, t1, all
   if scope == "points" then region, t0, t1, all = pts, pt0, pt1, ptAll
-  else region, t0, t1, all = readScope(detected, "timesel") end
+  else region, t0, t1, all = readScope(detected, scope) end   -- "timesel" or "selonly"
   if not region then return false, t0 or "Nothing to transform" end
   if #region == 0 then return false, "No points in the region" end
   local tgt = target.fromContext(detected)
@@ -365,10 +396,9 @@ function M.start(ctx, detected)
   -- fail; env/AI snapshots are inert markers.)
   local snap, snapErr = tgt:snapshot()
   if not snap then return false, "Take snapshot failed: " .. tostring(snapErr) end
-  -- Points OUTSIDE the transformed region — re-written unchanged each frame so they're preserved when a
-  -- stretch's widened delete-range sweeps over them.
-  local keep = {}
-  for _, p in ipairs(all or {}) do if p.t < t0 or p.t > t1 then keep[#keep + 1] = p end end
+  -- Points NOT transformed — re-written unchanged each frame so they're preserved when the delete-range
+  -- sweeps over them (a stretch's widened range; for Selected points only, the span itself).
+  local keep, layout = splitRegion(region, all, scope, t0, t1)
   -- Deep copy a point list so the pristine "first state" can never be mutated by later edits.
   local function dcopy(arr)
     local out = {}
@@ -377,6 +407,10 @@ function M.start(ctx, detected)
   end
   g = { detected = detected, scope = scope, tgt = tgt, env = detected.details.env,
         orig = region, keep = keep, t0 = t0, t1 = t1, vlo = vlo, vhi = vhi,
+        -- Selected points only: the span's write order (see splitRegion); nil in every other scope, and its
+        -- presence is what switches the overlay to values only (no Stretch, value Warp, value Reverse).
+        layout = layout, pristineLayout = layout,
+        status = (scope == "selonly") and "Selected points only: values" or nil,
         snap = snap, zone = nil,
         -- TAKE envelope: laneRect maps values over the ITEM body instead of a TCP envelope lane.
         envTake = (detected.target == "envelope") and detected.details.take or nil,
@@ -471,7 +505,8 @@ local function writeTransformed(newPts)
   end
   -- Time-ascending BEFORE the write (in place, so the baseline baked from this table matches): the
   -- write order of same-time points decides a step's direction, and a mirrored list must swap them.
-  tr.orderByTime(newPts)
+  -- Selected points only changes no time and its layout indexes newPts by POSITION, so it keeps the order.
+  if not g.layout then tr.orderByTime(newPts) end
   local cMin, cMax
   for _, p in ipairs(newPts) do
     if not cMin or p.t < cMin then cMin = p.t end
@@ -487,13 +522,33 @@ local function writeTransformed(newPts)
   g.everMin = math.min(g.everMin or cMin, cMin)  -- widest extent across the WHOLE session (for Reset)
   g.everMax = math.max(g.everMax or cMax, cMax)
   local out = {}
-  for _, p in ipairs(newPts) do
-    out[#out + 1] = { time = p.t, value = p.v, shape = p.shape, tension = p.tension, sel = p.sel }
-  end
-  -- Re-insert ONLY the preserved points the cleared range will delete (others stay untouched -> no dup).
-  for _, p in ipairs(g.keep or {}) do
-    if p.t >= g.wMin and p.t <= g.wMax then
+  if g.layout then
+    -- Selected points only: the cleared range is the span, so write the span's points in their READ order,
+    -- the selected ones with their new values and the rest unchanged. A plain time sort of the two lists
+    -- would flip every vertical step whose two points are one selected and one unselected.
+    local listed = {}
+    for _, e in ipairs(g.layout) do
+      local p
+      if e.r then p = newPts[e.r] else p = g.keep[e.k]; listed[e.k] = true end
+      if p then out[#out + 1] = { time = p.t, value = p.v, shape = p.shape, tension = p.tension, sel = p.sel } end
+    end
+    -- The cleared range can reach past the layout's span: bounds() pads a one-time selection by 1e-6 s, and
+    -- Reset clears the widest range of the session. Put back every other kept point inside it. None of
+    -- them shares a time with a layout point (the layout holds every point of its span), so order is free.
+    for j, p in ipairs(g.keep or {}) do
+      if not listed[j] and p.t >= g.wMin and p.t <= g.wMax then
+        out[#out + 1] = { time = p.t, value = p.v, shape = p.shape, tension = p.tension, sel = p.sel }
+      end
+    end
+  else
+    for _, p in ipairs(newPts) do
       out[#out + 1] = { time = p.t, value = p.v, shape = p.shape, tension = p.tension, sel = p.sel }
+    end
+    -- Re-insert ONLY the preserved points the cleared range will delete (others stay untouched -> no dup).
+    for _, p in ipairs(g.keep or {}) do
+      if p.t >= g.wMin and p.t <= g.wMax then
+        out[#out + 1] = { time = p.t, value = p.v, shape = p.shape, tension = p.tension, sel = p.sel }
+      end
     end
   end
   reaper.PreventUIRefresh(1)
@@ -508,7 +563,9 @@ end
 -- place; a Stretch dragged across its anchor negates the factor) otherwise hand warp2d a descending
 -- list, whose anti-fold guard then stacks the whole shape at the right edge on the next Warp drag.
 -- tr.orderByTime, not a plain table.sort: it keeps same-time points (vertical steps) in order.
+-- Selected points only keeps its baseline as is: it changes no time, and its layout indexes it by position.
 local function sortByTime(pts)
+  if g and g.layout then return pts end
   return tr.orderByTime(pts)
 end
 
@@ -541,9 +598,8 @@ end
 local function recapture()
   local region, t0, t1, all = readScope(g.detected, g.scope)
   if not region or #region == 0 then return false end  -- points/selection gone post-undo -> end the tool
-  local keep = {}
-  for _, p in ipairs(all or {}) do if p.t < t0 or p.t > t1 then keep[#keep + 1] = p end end
-  g.orig, g.keep, g.t0, g.t1 = region, keep, t0, t1
+  local keep, layout = splitRegion(region, all, g.scope, t0, t1)
+  g.orig, g.keep, g.layout, g.t0, g.t1 = region, keep, layout, t0, t1
   if not resyncSnap() then return false end  -- CC: refresh off the reverted take
   return true
 end
@@ -593,7 +649,9 @@ function M.frame(ctx)
     local b = bounds(g.orig)
     local newPts, clrMin, clrMax
     if op == "reverse" then
-      newPts = tr.reverse(g.orig, b.tmin, b.tmax)
+      -- Selected points only reverses the ORDER of the values (times stay); every other scope mirrors times.
+      if g.layout then newPts = tr.reverseValues(g.orig)
+      else newPts = tr.reverse(g.orig, b.tmin, b.tmax) end
     elseif op == "flip" then
       local lo, hi
       if M.params.flipMode == "absolute" then lo, hi = g.vlo, g.vhi else lo, hi = b.vmin, b.vmax end
@@ -606,6 +664,7 @@ function M.frame(ctx)
       for i = 1, #(g.pristine or {}) do newPts[i] = tr.clonePoint(g.pristine[i]) end
       g.keep = {}
       for i = 1, #(g.pristineKeep or {}) do g.keep[i] = tr.clonePoint(g.pristineKeep[i]) end
+      g.layout = g.pristineLayout   -- indexes the pristine lists (same order); an undo may have rebuilt it
       clrMin = math.min(g.everMin or b.tmin, b.tmin)
       clrMax = math.max(g.everMax or b.tmax, b.tmax)
     end
@@ -620,7 +679,7 @@ function M.frame(ctx)
       -- CC: refresh off the just-written take so a later edit can't resurrect removed points. If the
       -- re-snapshot fails (take gone/broken), end the tool cleanly — the edit is already committed.
       if not resyncSnap() then return false end
-      g.status = (op == "reverse") and "Reversed"
+      g.status = (op == "reverse") and (g.layout and "Reversed (values)" or "Reversed")
         or (op == "flip") and ("Flipped (" .. (M.params.flipMode or "absolute") .. ")")
         or "Reset to first state"
     end
@@ -750,6 +809,12 @@ function M.frame(ctx)
     { id="scaleT", x=cx, y=yt, op="scale", arrow="v" },     { id="scaleB", x=cx, y=yb, op="scale", arrow="v" },
     { id="warp",   x=cx, y=cy, op="warp", arrow="4" },
   }
+  if g.layout then
+    -- Selected points only changes values, never times: no Stretch handles (neither drawn nor grabbable)
+    local valueOnly = {}
+    for _, hnd in ipairs(handles) do if hnd.op ~= "stretch" then valueOnly[#valueOnly + 1] = hnd end end
+    handles = valueOnly
+  end
 
   local down, mx, my = mouseNow(ctx)
   local overHud = g.hudRect and mx >= g.hudRect.x and mx <= g.hudRect.x + g.hudRect.w
@@ -849,6 +914,8 @@ function M.frame(ctx)
       if not g.moveAxis then
         local dx, dy = math.abs(mx - g.grabX), math.abs(my - g.grabY)
         if math.max(dx, dy) >= MOVE_LOCK then g.moveAxis = (dx > dy) and "time" or "value" end
+        -- Selected points only: values only, so any movement past the lock is an up/down move
+        if g.moveAxis and g.layout then g.moveAxis = "value" end
       end
       if g.moveAxis == "value" then
         -- every point by the same amount; a point that reaches a lane rail stops there (writeTransformed's
@@ -868,7 +935,7 @@ function M.frame(ctx)
         writeTransformed(newPts)
         g.status = ("Move %+d ms"):format(math.floor(dt * 1000 + 0.5))
       else
-        g.status = "Move: up/down or left/right"
+        g.status = g.layout and "Move: up/down" or "Move: up/down or left/right"
       end
     elseif g.zone == "warp" then
       -- Free 2D warp: the peak (at the grab time) follows the cursor in BOTH time and value at once.
@@ -876,11 +943,17 @@ function M.frame(ctx)
       local mouseV = yToV(my)
       local span = g.box.tmax - g.box.tmin
       local cursorRelT = (span > 0) and ((g.grabT - g.box.tmin) / span) or 0.5
-      local newPts = tr.warp2d(g.orig, g.box.tmin, g.box.tmax, cursorRelT,
-        mouseT - g.grabT, mouseV - g.grabV, { knob = g.knob or 0, shape = g.shape or "power" })
+      local opts = { knob = g.knob or 0, shape = g.shape or "power" }
+      local newPts
+      if g.layout then
+        -- Selected points only: the same tent bend on the value axis alone; times stay
+        newPts = tr.warp(g.orig, "value", g.box.tmin, g.box.tmax, cursorRelT, mouseV - g.grabV, opts)
+      else
+        newPts = tr.warp2d(g.orig, g.box.tmin, g.box.tmax, cursorRelT, mouseT - g.grabT, mouseV - g.grabV, opts)
+      end
       g.pending = newPts
       writeTransformed(newPts)
-      g.status = "Warp X+Y"
+      g.status = g.layout and "Warp (values)" or "Warp X+Y"
     else -- tilt
       local side = (g.zone == "tiltL") and "left" or "right"
       local delta  = yToV(my) - g.grabV   -- the lifted end follows the movement since the grab
@@ -1054,7 +1127,8 @@ function M.frame(ctx)
       reaper.ImGui_SetCursorScreenPos(ctx, hudX + PAD, hy);      reaper.ImGui_TextColored(ctx, theme.C.hint, "Mouse Scroll: Curve")
       reaper.ImGui_SetCursorScreenPos(ctx, hudX + PAD, hy + 17); reaper.ImGui_TextColored(ctx, theme.C.hint, "Middle-click: Power/Sine")
       reaper.ImGui_SetCursorScreenPos(ctx, hudX + PAD, hy + 34); reaper.ImGui_TextColored(ctx, theme.C.hint, "Right-click: Symmetrical")
-      reaper.ImGui_SetCursorScreenPos(ctx, hudX + PAD, hy + 51); reaper.ImGui_TextColored(ctx, theme.C.hint, "Shift + centre: move (one axis)")
+      reaper.ImGui_SetCursorScreenPos(ctx, hudX + PAD, hy + 51); reaper.ImGui_TextColored(ctx, theme.C.hint,
+        g.layout and "Shift + centre: move up/down" or "Shift + centre: move (one axis)")
       reaper.ImGui_PopItemWidth(ctx)
     end
     reaper.ImGui_End(ctx)   -- only after a Begin that returned true (ReaImGui's rule, as in contour.lua)

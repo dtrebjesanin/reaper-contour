@@ -133,8 +133,8 @@ h.test("reduce.draw runs across amounts and contexts", function()
   end
 end)
 
-h.test("transform_panel.draw runs for both scopes", function()
-  for _, scope in ipairs({ "points", "timesel" }) do
+h.test("transform_panel.draw runs for every scope", function()
+  for _, scope in ipairs({ "points", "selonly", "timesel" }) do
     transform_panel.scope = scope
     stub.reset()
     noThrow("transform_panel scope=" .. scope, function() transform_panel.draw(CTX, newState()) end)
@@ -959,7 +959,7 @@ h.test("render matrix runs under the Klimt palette", function()
       st.red.amount = amt
       stub.reset(); noThrow("klimt reduce amount=" .. amt, function() reduce.draw(CTX, st, detEnv()) end)
     end
-    for _, scope in ipairs({ "points", "timesel" }) do
+    for _, scope in ipairs({ "points", "selonly", "timesel" }) do
       transform_panel.scope = scope
       stub.reset(); noThrow("klimt transform_panel", function() transform_panel.draw(CTX, newState()) end)
     end
@@ -1911,13 +1911,17 @@ h.test("Scope dropdowns: the range option follows the lane in Generate, Reduce a
   h.eq(radios, 0, "Transform: no radio buttons")
   h.eq(#combos, 1, "Transform: one Scope dropdown")
   h.eq(combos[1].label, "Scope##tr_scope")
-  h.eq(combos[1].items, "Razor area\0Selected points\0")
-  h.eq(combos[1].cur, 1, "Selected points is the second option")
+  h.eq(combos[1].items, "Razor area\0Selected span\0Selected points only\0")
+  h.eq(combos[1].cur, 1, "Selected span is the second option")
   scopeCombos(tr, detEnv(), 0)
   h.eq(transform_panel.scope, "timesel", "the range option hands the time-selection scope to the tool")
+  scopeCombos(tr, detEnv(), 2)
+  h.eq(transform_panel.scope, "selonly", "the third option hands Selected points only to the tool")
+  h.eq(scopeCombos(tr, detEnv())[1].cur, 2, "the dropdown shows Selected points only once picked")
   scopeCombos(tr, detEnv(), 1)
   h.eq(transform_panel.scope, "points")
-  h.eq(scopeCombos(tr, razor(detCC(), { { 1, 2 } }))[1].items, "Time selection\0Selected points\0", "Transform on MIDI CC")
+  h.eq(scopeCombos(tr, razor(detCC(), { { 1, 2 } }))[1].items, "Time selection\0Selected span\0Selected points only\0",
+    "Transform on MIDI CC")
 end)
 
 h.test("hints and messages follow the target: MIDI CC asks for a time selection only, a track envelope never offers Entire item", function()

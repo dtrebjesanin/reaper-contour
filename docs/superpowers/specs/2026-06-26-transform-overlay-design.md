@@ -57,6 +57,10 @@ Launch is **explicit** (button or hotkey), never automatic. On launch:
    item, or clicked MIDI CC lane.
 2. **Region** (precedence, matching Reduce's scope model):
    - **Selected points** if any exist → transform only those (unselected points within the span stay put).
+     *Update 2026-12-17:* the build (1.0 to 1.3.3) transformed every point of the selected points' span
+     instead. The Scope now offers both: **Selected span** (that behaviour, also what a direct run picks) and
+     **Selected points only** (only the selected points, values only: no Stretch, Warp on values, Reverse
+     swaps values, because a time move would push them past or onto the unselected points).
    - else **Time selection** → transform all points inside it on the target lane.
    - else → do not arm; status: "Select points or make a time selection."
 3. Compute the region's **bounding box** (time min/max × value min/max of the in-scope points) and map it
