@@ -1,5 +1,5 @@
 -- @description Contour
--- @version 1.3.3
+-- @version 1.3.4
 -- @author Danilo Trebjesanin
 -- @link https://github.com/dtrebjesanin/reaper-contour
 -- @about
@@ -12,7 +12,8 @@
 --     with a live, non-destructive preview that matches REAPER's native CC LFO.
 --   - **Reduce** — thin point density with an adjustable tolerance (live, non-destructive).
 --   - **Transform** — a mouse overlay to stretch / scale / compress / warp / tilt / reverse / flip the
---     selected points or time selection directly under the cursor.
+--     selected span or time selection directly under the cursor, or to reshape only the selected
+--     points' values.
 --
 --   A **razor area** on the target lane works as that lane's own time selection, for all three.
 --   The panel's colours follow your REAPER theme, or pick one of the built-in palettes.
@@ -28,14 +29,19 @@
 --
 --   Licensed under the GNU GPL v3 (or later). See the LICENSE file in the repository.
 -- @changelog
---   v1.3.3
---   Fix: with the Auto palette, labels were black on a dark background in REAPER's Default 7.0 theme,
---   and fields and fader frames had no visible edge in the WT AntiTheme. Auto now checks each theme
---   colour against the panel background before it uses it.
---   Every palette now keeps a minimum contrast for all it draws: text 4.5:1, fields 1.2:1 against the
---   panel, and 3:1 for the accent, fader caps and check marks. Checked on 28 REAPER themes.
---   A theme without a usable accent colour now keeps its own colours with the Contour teal, instead of
---   switching to the whole Contour palette. The fixed palettes get slightly lighter fields.
+--   v1.3.4
+--   New: Transform's Scope has "Selected points only". Only the selected points move, and only up or
+--   down, so the points between them stay where they are. Stretch is hidden in this scope, Warp bends
+--   values only, and Reverse swaps the values end to end. Suggested on the forum.
+--   The scope that was called "Selected points" is now "Selected span". It works as before: every point
+--   from the first selected point to the last moves, selected or not.
+--   Fix: a Generate write to a MIDI CC lane could put a point on the tick before a time selection that
+--   started between two ticks, so repeated writes stacked events on that tick.
+--   Fix: a vertical step in a custom drawing could flip direction when the drawing was saved and loaded.
+--   Fix: recalling a Generate preset overwrote your own drawing when it had the same name as the
+--   preset's drawing.
+--   Reduce's Curve fit is 4 to 20 times faster with the same result, so Live no longer stalls on dense
+--   envelopes.
 -- @provides
 --   [main] contour_transform.lua
 --   [nomain] core/arrangecoords.lua
